@@ -98,6 +98,7 @@ from app.utils.db_migrations import (
     ensure_report_location_scope_tables,
     ensure_export_operations_tables,
     ensure_book_stock_tables,
+    ensure_reconciliation_infrastructure,
     ensure_user_role_multi_role_constraint,
     ensure_operation_transaction_indexes,
     ensure_asset_calibration_table_indexes,
@@ -138,6 +139,7 @@ async def lifespan(app: FastAPI):
     ensure_report_location_scope_tables()
     ensure_export_operations_tables()
     ensure_book_stock_tables()
+    ensure_reconciliation_infrastructure()
     ensure_ai_intelligence_tables()
     # The new tables are additive. Historical block balances are left intact;
     # only reserved source masters are added for identifiable old production.
@@ -284,7 +286,7 @@ from app.routers import (
     flowmeter_configs_records, location_operation_availability, locations,
     material_balance_templates, movement_mappings, operation_entries,
     operation_tasks, operation_templates, operation_transactions, operation_types,
-    permissions, prime_mover_tanker_links, report_builder, reports, role_locations, role_permissions, roles,
+    permissions, prime_mover_tanker_links, products, reconciliations, report_builder, reports, role_locations, role_permissions, roles,
     shuttle_fso_voyages, stock_anomalies, system_notifications, table11_factors, tank_operations,
     tank_operation_summary, tank_stock_ledger, tanker_tracking, tracking_module_configs, user_locations, user_roles, users, vessel_operations,
     vessel_stock_ledger, workflow_policies,
@@ -325,6 +327,8 @@ app.include_router(operation_types.router)
 app.include_router(out_turn_summary.router)
 app.include_router(permissions.router)
 app.include_router(prime_mover_tanker_links.router)
+app.include_router(products.router)
+app.include_router(reconciliations.router)
 app.include_router(report_builder.router)
 app.include_router(analytics.router)
 app.include_router(reports.router)

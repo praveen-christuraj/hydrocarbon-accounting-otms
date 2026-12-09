@@ -95,6 +95,12 @@ import BookStockProducts from './pages/bookStock/BookStockProducts'
 import BookStockFields from './pages/bookStock/BookStockFields'
 import BookStockExportOperations from './pages/bookStock/BookStockExportOperations'
 import BookStockSettings from './pages/bookStock/BookStockSettings'
+import ProductMaster from './pages/ProductMaster'
+import ReconciliationConfiguration from './pages/ReconciliationConfiguration'
+import ProductionReconciliation from './pages/reconciliation/ProductionReconciliation'
+import DispatchReconciliation from './pages/reconciliation/DispatchReconciliation'
+import StockReconciliation from './pages/reconciliation/StockReconciliation'
+import AccountingSummary from './pages/reconciliation/AccountingSummary'
 
 import { getCurrentUser, logoutUser } from './api/authApi'
 import { SESSION_EXPIRED_EVENT, isSessionExpiredError } from './api/authToken'
@@ -541,6 +547,84 @@ function AppContent({
                   locations={locations}
                   loggedInUser={loggedInUser}
                 />
+              </PermissionGuard>
+            }
+          />
+
+          <Route
+            path="/products"
+            element={
+              <PermissionGuard
+                loggedInUser={loggedInUser}
+                requiredPermission="View Product"
+                fallbackMessage="You do not have permission to view the product master."
+              >
+                <ProductMaster loggedInUser={loggedInUser} />
+              </PermissionGuard>
+            }
+          />
+
+          <Route
+            path="/reconciliation-configuration"
+            element={
+              <PermissionGuard
+                loggedInUser={loggedInUser}
+                requiredPermission="View Reconciliation Configuration"
+                fallbackMessage="You do not have permission to view Reconciliation Configuration."
+              >
+                <ReconciliationConfiguration locations={locations} loggedInUser={loggedInUser} />
+              </PermissionGuard>
+            }
+          />
+
+          <Route
+            path="/reconciliation/production"
+            element={
+              <PermissionGuard
+                loggedInUser={loggedInUser}
+                requiredPermission="View Reconciliation"
+                fallbackMessage="You do not have permission to view Production Reconciliation."
+              >
+                <ProductionReconciliation locations={locations} loggedInUser={loggedInUser} />
+              </PermissionGuard>
+            }
+          />
+
+          <Route
+            path="/reconciliation/dispatch"
+            element={
+              <PermissionGuard
+                loggedInUser={loggedInUser}
+                requiredPermission="View Reconciliation"
+                fallbackMessage="You do not have permission to view Dispatch Reconciliation."
+              >
+                <DispatchReconciliation locations={locations} loggedInUser={loggedInUser} />
+              </PermissionGuard>
+            }
+          />
+
+          <Route
+            path="/reconciliation/stock"
+            element={
+              <PermissionGuard
+                loggedInUser={loggedInUser}
+                requiredPermission="View Reconciliation"
+                fallbackMessage="You do not have permission to view Stock Reconciliation."
+              >
+                <StockReconciliation locations={locations} loggedInUser={loggedInUser} />
+              </PermissionGuard>
+            }
+          />
+
+          <Route
+            path="/reconciliation/accounting-summary"
+            element={
+              <PermissionGuard
+                loggedInUser={loggedInUser}
+                requiredPermission="View Reconciled Accounting Report"
+                fallbackMessage="You do not have permission to view the Reconciled Accounting Summary."
+              >
+                <AccountingSummary locations={locations} loggedInUser={loggedInUser} />
               </PermissionGuard>
             }
           />

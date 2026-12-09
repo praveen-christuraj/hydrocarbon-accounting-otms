@@ -1585,6 +1585,10 @@ class MaterialBalanceDynamicReportResponse(BaseModel):
     columns: list[MaterialBalanceDynamicColumnResponse]
     rows: list[MaterialBalanceDynamicRowResponse]
     coverage: Optional[MaterialBalanceCoverageResponse] = None
+    # Additive observed free-water draining section (owner decision 2026-12-09).
+    # Water is a separate volume measure — never NSV/GSV of hydrocarbon and, by
+    # default, excluded from the hydrocarbon book closing.
+    water: Optional[dict] = None
 
 class MaterialBalanceReportResponse(BaseModel):
     accounting_date: date
@@ -3598,3 +3602,177 @@ class BookStockFieldProductionBulkRow(BaseModel):
     adjustment: float = 0
     remarks: Optional[str] = None
     field_productions: list[BookStockFieldProductionInput] | str | None = None
+
+
+# ---------------------------------------------------------------------------
+# Product master (Configurations) and reconciliation
+# ---------------------------------------------------------------------------
+
+class ProductBase(BaseModel):
+    product_code: str = Field(min_length=1, max_length=50)
+    product_name: str = Field(min_length=1, max_length=150)
+    product_category: str = Field(default="Hydrocarbon", max_length=80)
+    base_unit: str = Field(default="BBL", max_length=20)
+    default_density_kg_m3: Optional[float] = Field(default=None, ge=0, le=5000)
+    display_order: int = 0
+    description: Optional[str] = Field(default=None, max_length=1000)
+    status: str = "Active"
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProductCreate(ProductBase):
+    pass
+
+
+class ProductUpdate(BaseModel):
+    product_code: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    product_name: Optional[str] = Field(default=None, min_length=1, max_length=150)
+    product_category: Optional[str] = Field(default=None, max_length=80)
+    base_unit: Optional[str] = Field(default=None, max_length=20)
+    default_density_kg_m3: Optional[float] = Field(default=None, ge=0, le=5000)
+    display_order: Optional[int] = None
+    description: Optional[str] = Field(default=None, max_length=1000)
+    status: Optional[str] = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ProductResponse(ProductBase):
+    id: int
+    created_by: Optional[str] = None
+    updated_by: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ReconciliationSourceMappingInput(BaseModel):
+    stage: str = "PRODUCTION"
+    source_family: str
+    entry_layout_type: Optional[str] = None
+    operation_type_code: Optional[str] = None
+    tank_operation_code: Optional[str] = None
+    asset_code: Optional[str] = None
+    asset_type_code: Optional[str] = None
+    stream_name: Optional[str] = None
+    product_name: Optional[str] = None
+    accounting_role: str
+    measure_code: str = "NSV_BBL"
+    measurement_group: Optional[str] = None
+    authority: str = "AUTHORITATIVE"
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    status: str = "Active"
+    remarks: Optional[str] = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationPolicyBase(BaseModel):
+    location_code: str = Field(min_length=1, max_length=50)
+    policy_name: str = Field(default="Default Policy", max_length=150)
+    effective_from: date
+    effective_to: Optional[date] = None
+    sign_off_timeline_days: int = Field(default=60, ge=0, le=3650)
+    stock_allow_non_closing_fallback: str = "Yes"
+    stock_allow_carry_forward: str = "Yes"
+    stock_allow_first_day_opening_override: str = "Yes"
+    water_include_in_book_closing: str = "No"
+    water_density_kg_m3: float = Field(default=1000.0, gt=0, le=5000)
+    mapping_mode: str = "AUTO_CATEGORY"
+    enforce_maker_checker: str = "Yes"
+    allow_daily_under_aggregate: str = "No"
+    accounting_mode_enabled: str = "No"
+    status: str = "Active"
+    remarks: Optional[str] = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationPolicyCreate(ReconciliationPolicyBase):
+    mappings: list[ReconciliationSourceMappingInput] = Field(default_factory=list)
+
+
+class ReconciliationPolicyUpdate(BaseModel):
+    policy_name: Optional[str] = Field(default=None, max_length=150)
+    effective_from: Optional[date] = None
+    effective_to: Optional[date] = None
+    sign_off_timeline_days: Optional[int] = Field(default=None, ge=0, le=3650)
+    stock_allow_non_closing_fallback: Optional[str] = None
+    stock_allow_carry_forward: Optional[str] = None
+    stock_allow_first_day_opening_override: Optional[str] = None
+    water_include_in_book_closing: Optional[str] = None
+    water_density_kg_m3: Optional[float] = Field(default=None, gt=0, le=5000)
+    mapping_mode: Optional[str] = None
+    enforce_maker_checker: Optional[str] = None
+    allow_daily_under_aggregate: Optional[str] = None
+    accounting_mode_enabled: Optional[str] = None
+    status: Optional[str] = None
+    remarks: Optional[str] = None
+    mappings: Optional[list[ReconciliationSourceMappingInput]] = None
+    increment_version: bool = True
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationPreviewRequest(BaseModel):
+    location_code: str
+    stage: str
+    period_type: str = "DAY"
+    period_start: date
+    period_end: Optional[date] = None
+    policy_id: Optional[int] = None
+    asset_code: Optional[str] = None
+    product_name: Optional[str] = None
+    measures: Optional[list[str]] = None
+    source_families: Optional[list[str]] = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationLineDecision(BaseModel):
+    line_key: Optional[str] = None
+    decision: str = "ACCEPT_CAPTURED"
+    entered_quantity: Optional[float] = None
+    reason: Optional[str] = None
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationRunCreate(ReconciliationPreviewRequest):
+    comments: Optional[str] = Field(default=None, max_length=2000)
+    lines: list[ReconciliationLineDecision] = Field(default_factory=list)
+
+
+class ReconciliationLineUpdate(BaseModel):
+    line_id: int
+    decision: str = "ACCEPT_CAPTURED"
+    entered_quantity: Optional[float] = None
+    reason: Optional[str] = Field(default=None, max_length=2000)
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationLinesUpdateRequest(BaseModel):
+    lines: list[ReconciliationLineUpdate]
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationRunActionRequest(BaseModel):
+    reason: Optional[str] = Field(default=None, max_length=2000)
+    supersede: bool = False
+    confirm_incomplete: bool = False
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class ReconciliationWaterQuery(BaseModel):
+    location_code: str
+    date_from: date
+    date_to: date
+    asset_code: Optional[str] = None
+
+    model_config = ConfigDict(extra="forbid")

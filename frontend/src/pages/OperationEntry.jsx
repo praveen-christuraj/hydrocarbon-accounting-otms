@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import useKeyboardShortcuts from '../hooks/useKeyboardShortcuts'
 import ShortcutsHelp from '../components/common/ShortcutsHelp'
+import ProductSelect from '../components/common/ProductSelect'
 import { apiPost } from '../api/apiClient'
 import {
   createOperationEntry,
@@ -2628,14 +2629,15 @@ function OperationEntry({
 
         <div>
           <label>Product</label>
-          <input
+          <ProductSelect
             name="productName"
-            type="text"
             value={entry.productName}
             onChange={handleChange}
-            placeholder="Example: Crude Oil"
+            placeholder="Select product"
             disabled={!canCreateOperationEntry}
+            required
           />
+          <small>The list comes from Configurations → Product Master.</small>
         </div>
 
         <div>

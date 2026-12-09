@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, BigInteger, String, Text, UniqueConstraint, Float, Time
+from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, BigInteger, Numeric, String, Text, UniqueConstraint, Float, Time
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
 from datetime import datetime, timezone
@@ -2800,3 +2800,22 @@ Index("uq_book_stock_products_product_code_ci", func.lower(func.trim(BookStockPr
 Index("uq_book_stock_fields_field_code_ci", func.lower(func.trim(BookStockField.field_code)), unique=True)
 Index("uq_report_definitions_report_code_ci", func.lower(func.trim(ReportDefinition.report_code)), unique=True)
 Index("uq_trips_convoy_number_ci", func.lower(func.trim(Trip.convoy_number)), unique=True)
+
+
+# ---------------------------------------------------------------------------
+# Additive Product master + reconciliation domain
+# ---------------------------------------------------------------------------
+# The classes live in ``models_reconciliation.py`` to keep this already large
+# module readable; importing them here registers the tables on the shared
+# ``Base`` (startup ``create_all``) and re-exports them for routers and
+# services that import from ``app.models``.
+from app.models_reconciliation import (  # noqa: E402,F401
+    Product,
+    ReconciliationPolicy,
+    ReconciliationSourceMapping,
+    ReconciliationRun,
+    ReconciliationLine,
+    ReconciliationEvidence,
+    ReconciliationDecision,
+    ReconciliationCoverage,
+)

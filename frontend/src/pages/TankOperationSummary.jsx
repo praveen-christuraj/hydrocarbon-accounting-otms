@@ -7,6 +7,7 @@ import { useCompanyPrintProfile } from '../hooks/useCompanyPrintProfile'
 import { usePrintDialog } from '../components/print/printProfileContext'
 import { logUiAction } from '../utils/actionLogger'
 import PaginationControls, { paginateRows, usePageSize } from '../components/common/PaginationControls'
+import ProductSelect from '../components/common/ProductSelect'
 import DataTableToolbar from '../components/common/DataTableToolbar'
 import { useDataFilters } from '../hooks/useDataFilters'
 import { useAutoColumns } from '../hooks/useAutoColumns'
@@ -404,12 +405,11 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
 
         <div>
           <label>Product</label>
-          <input
+          <ProductSelect
             name="productName"
-            type="text"
             value={filters.productName}
             onChange={handleFilterChange}
-            placeholder="Example: Crude Oil"
+            allowAll
             disabled={loading}
           />
         </div>

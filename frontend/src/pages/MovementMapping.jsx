@@ -15,6 +15,7 @@ import { getTripTimelineByConvoy } from '../api/bargeTrackingApi'
 import { getOperationTransactions } from '../api/operationTransactionApi'
 import { usePermissions } from '../hooks/usePermissions'
 import AlertMessage from '../components/common/AlertMessage'
+import ProductSelect from '../components/common/ProductSelect'
 import Modal from '../components/common/Modal'
 import useActionFeedback from '../hooks/useActionFeedback'
 import { logUiAction } from '../utils/actionLogger'
@@ -126,7 +127,13 @@ function MappingFormFields({ form, setForm, locations, hasItems = false }) {
       </div>
       <div>
         <label htmlFor="mapping-product">Product</label>
-        <input id="mapping-product" name="product_name" value={form.product_name} onChange={onChange} placeholder="Optional" />
+        <ProductSelect
+          id="mapping-product"
+          name="product_name"
+          value={form.product_name}
+          onChange={onChange}
+          placeholder="Optional"
+        />
       </div>
       <div className="mapping-form-wide">
         <label htmlFor="mapping-remarks">Remarks</label>

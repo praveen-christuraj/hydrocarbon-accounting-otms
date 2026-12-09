@@ -12,7 +12,7 @@
  * the application.
  */
 
-const STALE_BACKEND_EVENT = 'hydrocarbon:stale-backend'
+export const STALE_BACKEND_EVENT = 'hydrocarbon:stale-backend'
 /** Paths this build needs; mirrors _REQUIRED_ROUTE_GROUPS in backend/app/main.py. */
 export const REQUIRED_BACKEND_ROUTES = {
   analytics: '/analytics/lookups',
