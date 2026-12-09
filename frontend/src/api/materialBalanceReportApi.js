@@ -59,6 +59,12 @@ const buildQueryString = (filters = {}) => {
     params.append('unit', filters.unit)
   }
 
+  // Observed drained water is shown as its own section, beside — never inside —
+  // the hydrocarbon columns.
+  if (filters.includeWater === false) {
+    params.append('include_water', 'false')
+  }
+
   return params.toString()
 }
 
@@ -77,6 +83,15 @@ export const getMaterialBalanceReport = async (filters = {}) => {
       locationCode: data?.template?.location_code || '',
       templateName: data?.template?.template_name || '',
     },
+    water: data?.water
+      ? {
+          measure: data.water.measure || 'WATER_OBSERVED_BBL',
+          basis: data.water.basis || '',
+          rows: data.water.rows || [],
+          summary: data.water.summary || null,
+          notes: data.water.notes || [],
+        }
+      : null,
     columns: (data?.columns || []).map(convertMaterialBalanceColumnFromApi),
     rows: (data?.rows || []).map(convertMaterialBalanceRowFromApi),
     coverage: data?.coverage

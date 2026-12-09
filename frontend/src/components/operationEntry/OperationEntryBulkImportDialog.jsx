@@ -3,6 +3,7 @@ import Modal from '../common/Modal'
 import Icon from '../common/Icon'
 import AlertMessage from '../common/AlertMessage'
 import ExportMenu from '../common/ExportMenu'
+import ProductSelect from '../common/ProductSelect'
 import { autoMapColumns, parseImportFile } from '../../utils/importUtils'
 import { exportRows } from '../../utils/exportUtils'
 import { logUiAction } from '../../utils/actionLogger'
@@ -743,14 +744,14 @@ function OperationEntryBulkImportDialog({
 
                 <div>
                   <label htmlFor="bulk-default-product">Product</label>
-                  <input
+                  <ProductSelect
                     id="bulk-default-product"
-                    type="text"
+                    name="productName"
                     value={defaults.productName}
                     onChange={(event) =>
                       setDefaults((current) => ({ ...current, productName: event.target.value }))
                     }
-                    placeholder="Example: Crude Oil"
+                    placeholder="Select product"
                   />
                 </div>
 

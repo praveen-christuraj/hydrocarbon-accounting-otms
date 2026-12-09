@@ -263,6 +263,19 @@ PERMISSION_CATALOG = [
                 "permissions": _crud("Flowmeter Config", "flowmeter configuration by location and asset"),
             },
             {
+                "module_name": "Product Master",
+                "permissions": _crud("Product", "product master records used by every product dropdown"),
+            },
+            {
+                "module_name": "Reconciliation Configuration",
+                "permissions": [
+                    _perm("View Reconciliation Policy", VIEW, "Can view location reconciliation policies, sign-off timelines and source mappings"),
+                    _perm("Create Reconciliation Policy", CREATE, "Can create location reconciliation policies and source mappings"),
+                    _perm("Edit Reconciliation Policy", EDIT, "Can edit reconciliation policies, sign-off timelines and source mappings"),
+                    _perm("Delete Reconciliation Policy", DELETE, "Can delete a reconciliation policy that has no reconciliation runs"),
+                ],
+            },
+            {
                 "module_name": "Report Builder",
                 "permissions": [
                     _perm("View Report Definition", VIEW, "Can view custom report designs in the Report Builder"),
@@ -319,6 +332,19 @@ PERMISSION_CATALOG = [
                     _perm("View My Tasks", VIEW, "Can view own operation approval tasks"),
                     _perm("Act On Operation Task", OTHER, "Can take, release, approve or reject assigned operation tasks"),
                     _perm("Supervise Operation Tasks", OTHER, "Can view and release every operation approval task"),
+                ],
+            },
+            {
+                "module_name": "Reconciliation",
+                "permissions": [
+                    _perm("View Reconciliation", VIEW, "Can view captured production / dispatch / stock reconciliation and drill-through evidence"),
+                    _perm("Create Reconciliation", CREATE, "Can create reconciliation runs from captured operational evidence"),
+                    _perm("Edit Reconciliation", EDIT, "Can change draft reconciliation line decisions, entered values and reasons"),
+                    _perm("Submit Reconciliation", OTHER, "Can submit a reconciliation run for sign-off"),
+                    _perm("Sign Off Reconciliation", OTHER, "Can sign off a submitted reconciliation (maker/checker enforced by policy)"),
+                    _perm("Reject Reconciliation", OTHER, "Can reject a submitted reconciliation with a reason"),
+                    _perm("Withdraw Reconciliation", OTHER, "Can withdraw a draft or submitted reconciliation"),
+                    _perm("Replace Reconciliation", OTHER, "Can supersede an effective signed-off reconciliation with a replacement"),
                 ],
             },
             {
@@ -525,6 +551,12 @@ PERMISSION_CATALOG = [
                 "module_name": "Material Balance Report",
                 "permissions": [
                     _perm("View Material Balance Report", VIEW, "Can view the Material Balance report"),
+                ],
+            },
+            {
+                "module_name": "Reconciled Accounting Summary",
+                "permissions": [
+                    _perm("View Reconciled Accounting Report", VIEW, "Can view captured versus signed-off accounting values, coverage and effective stock boundaries"),
                 ],
             },
             {

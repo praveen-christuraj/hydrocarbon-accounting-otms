@@ -25,6 +25,7 @@ function MaterialBalanceReport({ locations, assets }) {
     dateTo: '',
     status: 'Active',
     unit: 'nsv',
+    includeWater: true,
   }
 
   const [filters, setFilters] = useState(emptyFilters)
@@ -32,6 +33,7 @@ function MaterialBalanceReport({ locations, assets }) {
   const [columns, setColumns] = useState([])
   const [rows, setRows] = useState([])
   const [coverage, setCoverage] = useState(null)
+  const [water, setWater] = useState(null)
   const [loading, setLoading] = useState(false)
   const [currentPage, setCurrentPage] = useState(1)
   const pageSize = usePageSize()
@@ -153,6 +155,7 @@ function MaterialBalanceReport({ locations, assets }) {
       setColumns(data.columns)
       setRows(data.rows)
       setCoverage(data.coverage)
+      setWater(data.water || null)
       setCurrentPage(1)
     } catch (error) {
       notifyError(error.message)
@@ -174,6 +177,7 @@ function MaterialBalanceReport({ locations, assets }) {
       setColumns([])
       setRows([])
       setCoverage(null)
+      setWater(null)
       clearError()
       setCurrentPage(1)
       return
@@ -198,6 +202,7 @@ function MaterialBalanceReport({ locations, assets }) {
     setColumns([])
     setRows([])
     setCoverage(null)
+    setWater(null)
     setCurrentPage(1)
   }
 
@@ -451,6 +456,21 @@ function MaterialBalanceReport({ locations, assets }) {
           />
         </div>
 
+        <div>
+          <label htmlFor="mb-include-water">Observed drained water</label>
+          <label className="recon-check" htmlFor="mb-include-water">
+            <input
+              id="mb-include-water"
+              name="includeWater"
+              type="checkbox"
+              checked={filters.includeWater !== false}
+              onChange={(event) => setFilters({ ...filters, includeWater: event.target.checked })}
+              disabled={loading}
+            />
+            Show free-water section (separate from hydrocarbon closing)
+          </label>
+        </div>
+
         <div className="filter-actions">
           <button type="submit" disabled={loading}>
             {loading ? 'Loading...' : 'Apply'}
@@ -527,6 +547,86 @@ function MaterialBalanceReport({ locations, assets }) {
           <strong>{getUnitLabel()}</strong>
         </div>
       </div>
+
+      {water && (
+        <div className="mb-water-section">
+          <div className="section-title">
+            <h3>Observed Free Water (separate measure)</h3>
+            <p>
+              Free water before minus after, reported as its own volume measure. Water density is fixed at
+              1,000 kg/m³ and GOV = GSV = NSV for water. It is informational and{' '}
+              {water.summary?.included_in_hydrocarbon_book_closing
+                ? 'the active policy includes it in the book closing for this location.'
+                : 'excluded from the hydrocarbon book closing by default.'}
+            </p>
+          </div>
+          <div className="summary-card-grid">
+            <div className="summary-card">
+              <span>Water drained (BBL)</span>
+              <strong>{formatNumber(water.summary?.total_water_drained_bbl)}</strong>
+            </div>
+            <div className="summary-card">
+              <span>Water drained (m³)</span>
+              <strong>{formatNumber(water.summary?.total_water_drained_m3)}</strong>
+            </div>
+            <div className="summary-card">
+              <span>Water drained (MT @ 1000 kg/m³)</span>
+              <strong>{formatNumber(water.summary?.total_water_drained_mt)}</strong>
+            </div>
+            <div className="summary-card">
+              <span>Draining tickets</span>
+              <strong>{water.summary?.events ?? water.rows.length}</strong>
+            </div>
+            <div className="summary-card">
+              <span>Unavailable readings</span>
+              <strong>{water.summary?.unavailable_or_exception_events ?? 0}</strong>
+            </div>
+          </div>
+          <div className="table-wrapper">
+            <table>
+              <thead>
+                <tr>
+                  <th>Accounting Date</th>
+                  <th>Tank / Asset</th>
+                  <th>Ticket</th>
+                  <th>Before (BBL)</th>
+                  <th>After (BBL)</th>
+                  <th>Drained (BBL)</th>
+                  <th>Drained (m³)</th>
+                  <th>Drained (MT)</th>
+                  <th>Status / Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {water.rows.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="empty-table">
+                      No draining operation was captured for this location and period. A missing reading is shown as
+                      unavailable, never as zero.
+                    </td>
+                  </tr>
+                )}
+                {water.rows.map((row) => (
+                  <tr key={row.source_key}>
+                    <td>{row.accounting_date}</td>
+                    <td>{row.asset_code || '-'}</td>
+                    <td>{row.ticket_number || row.transaction_id || '-'}</td>
+                    <td>{row.water_before_bbl ?? '-'}</td>
+                    <td>{row.water_after_bbl ?? '-'}</td>
+                    <td>{row.water_drained_bbl ?? 'Unavailable'}</td>
+                    <td>{row.water_drained_m3 ?? '-'}</td>
+                    <td>{row.water_drained_mt ?? '-'}</td>
+                    <td>{row.reason || row.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {(water.notes || []).length > 0 && (
+            <p className="muted-table-text">{(water.notes || []).join(' ')}</p>
+          )}
+        </div>
+      )}
 
       <div className="print-report-header">
         {profile && (

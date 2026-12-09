@@ -1477,6 +1477,7 @@ def get_material_balance_report(
     date_to: str | None = None,
     status: str | None = "Active",
     unit: str | None = "nsv",
+    include_water: bool = True,
     current_user: User = Depends(get_current_user_from_token),
     db: Session = Depends(get_db),
 ):
@@ -1556,6 +1557,36 @@ def get_material_balance_report(
         date_to_value=date_to_value,
     )
 
+    water_section = None
+    if include_water:
+        from app.services.reconciliation_service import resolve_policy
+        from app.services.reconciliation_water import collect_water_drains
+
+        policy = resolve_policy(db, cleaned_location_code, on_date=date_from_value)
+        water_rows, water_summary, _evidence = collect_water_drains(
+            db,
+            cleaned_location_code,
+            date_from_value,
+            date_to_value,
+            asset_code=tank_asset_code,
+            density_kg_m3=policy.water_density_kg_m3 if policy else None,
+        )
+        water_summary["included_in_hydrocarbon_book_closing"] = bool(
+            policy
+            and str(policy.water_include_in_book_closing or "").strip().casefold()
+            in {"yes", "true", "1"}
+        )
+        water_section = {
+            "measure": "WATER_OBSERVED_BBL",
+            "basis": "free water before minus after (observed volume; no API/VCF/BS&W)",
+            "rows": water_rows,
+            "summary": water_summary,
+            "notes": [
+                "Observed drained water is shown beside the hydrocarbon NSV/GSV/LT/MT columns with its own unit.",
+                "By default it is informational and is not subtracted from the hydrocarbon book closing.",
+            ],
+        }
+
     return {
         "template": {
             "id": template.id,
@@ -1565,6 +1596,7 @@ def get_material_balance_report(
         "columns": build_dynamic_material_balance_columns_response(columns),
         "rows": report_rows,
         "coverage": coverage,
+        "water": water_section,
     }
 
 

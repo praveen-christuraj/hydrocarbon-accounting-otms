@@ -2202,3 +2202,44 @@ def ensure_ai_intelligence_tables():
     ):
         model.__table__.create(bind=engine, checkfirst=True)
 
+
+
+def ensure_reconciliation_infrastructure():
+    """Create the additive Product master and reconciliation tables/indexes.
+
+    Idempotent on new and existing installations. ``Base.metadata.create_all``
+    creates them on a fresh database; this helper guarantees the same result on
+    an existing deployment without touching any operational table, column or row.
+    """
+    from app.models import (
+        Product,
+        ReconciliationCoverage,
+        ReconciliationDecision,
+        ReconciliationEvidence,
+        ReconciliationLine,
+        ReconciliationPolicy,
+        ReconciliationRun,
+        ReconciliationSourceMapping,
+    )
+
+    tables = [
+        Product.__table__,
+        ReconciliationPolicy.__table__,
+        ReconciliationSourceMapping.__table__,
+        ReconciliationRun.__table__,
+        ReconciliationLine.__table__,
+        ReconciliationEvidence.__table__,
+        ReconciliationDecision.__table__,
+        ReconciliationCoverage.__table__,
+    ]
+    for table in tables:
+        try:
+            table.create(bind=engine, checkfirst=True)
+            for index in table.indexes:
+                index.create(bind=engine, checkfirst=True)
+        except Exception as exc:  # pragma: no cover - defensive startup log
+            logger.warning(
+                "Reconciliation infrastructure: could not ensure %s/indexes: %s",
+                table.name,
+                exc,
+            )

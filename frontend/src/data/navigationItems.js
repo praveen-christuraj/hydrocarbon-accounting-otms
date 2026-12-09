@@ -133,6 +133,12 @@ export const navigationItems = [
         permission: 'View Material Balance Template',
       },
       { label: 'Flowmeter Config', path: '/flowmeter-configs', permission: 'View Flowmeter Config' },
+      { label: 'Product Master', path: '/products', permission: 'View Product' },
+      {
+        label: 'Reconciliation Configuration',
+        path: '/reconciliation-configuration',
+        permission: 'View Reconciliation Configuration',
+      },
       { label: 'Report Builder', path: '/report-builder', permission: 'View Report Definition' },
     ],
   },
@@ -153,6 +159,9 @@ export const navigationItems = [
       },
       { label: 'Movement Mapping', path: '/movement-mappings', permission: 'View Movement Mapping' },
       { label: 'Flowmeter Records', path: '/flowmeter-records', permission: 'View Flowmeter Record' },
+      { label: 'Production Reconciliation', path: '/reconciliation/production', permission: 'View Reconciliation' },
+      { label: 'Dispatch Reconciliation', path: '/reconciliation/dispatch', permission: 'View Reconciliation' },
+      { label: 'Stock Reconciliation', path: '/reconciliation/stock', permission: 'View Reconciliation' },
     ],
   },
   {
@@ -253,6 +262,11 @@ export const navigationItems = [
         label: 'Material Balance Report',
         path: '/material-balance-report',
         permission: 'View Material Balance Report',
+      },
+      {
+        label: 'Reconciled Accounting Summary',
+        path: '/reconciliation/accounting-summary',
+        permission: 'View Reconciled Accounting Report',
       },
       {
         label: 'Tanker Transaction Report',
