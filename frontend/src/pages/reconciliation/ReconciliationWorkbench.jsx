@@ -901,6 +901,12 @@ function ReconciliationWorkbench({ stage, title, description, locations = [], lo
 
           {activeTab === 'water' && (
             <>
+              {selectedRun && !preview && (
+                <AlertMessage
+                  tone="info"
+                  message="Water detail rows are built with a preview. Use “Preview captured” for this period to see the before/after readings; the signed-off water quantities are on the Lines tab."
+                />
+              )}
               <AlertMessage
                 tone="info"
                 message="Observed free water = free water before minus after, reported as its own volume measure (BBL, m³ and MT at density 1000 kg/m³). GOV = GSV = NSV for water. It is not hydrocarbon NSV/GSV and is excluded from the hydrocarbon book closing by default."
