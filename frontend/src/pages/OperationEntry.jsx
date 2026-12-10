@@ -28,6 +28,7 @@ import EntryChecksPanel from '../components/entryChecks/EntryChecksPanel'
 import OperationEntryBulkImportDialog from '../components/operationEntry/OperationEntryBulkImportDialog'
 import Icon from '../components/common/Icon'
 import useActionFeedback from '../hooks/useActionFeedback'
+import useDefaultProduct from '../hooks/useDefaultProduct'
 import { logUiAction } from '../utils/actionLogger'
 import {
   entryReceiverCode,
@@ -979,6 +980,34 @@ function OperationEntry({
   const [loading, setLoading] = useState(false)
   const feedback = useActionFeedback()
   const { notifySuccess, notifyError, clearSuccess, clearError } = feedback
+
+  // Default product (Configurations → Product Master → "Set default").
+  // It is preloaded into the Product field of every brand-new form so the
+  // operator starts from the configured product; the dropdown stays editable
+  // and the user can change the preloaded value before saving.
+  const { productName: defaultProductName } = useDefaultProduct()
+  const defaultProductNameRef = useRef('')
+  useEffect(() => {
+    defaultProductNameRef.current = defaultProductName
+  }, [defaultProductName])
+
+  // Blank form for a brand-new ticket, carrying the configured default product.
+  const freshEntry = () => ({
+    ...emptyEntry,
+    productName: defaultProductNameRef.current || emptyEntry.productName,
+  })
+
+  // Preload the default once the option list resolves — only while the form
+  // is brand-new (editId === null) and the Product field is still empty, so a
+  // URL prefill, a linked/cloned ticket or the user's own choice is never
+  // overwritten.
+  useEffect(() => {
+    if (editId !== null || !defaultProductName) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setEntry((current) =>
+      current.productName ? current : { ...current, productName: defaultProductName }
+    )
+  }, [defaultProductName, editId])
 
   // Full location master for the Receiver dropdown (and for the Sender
   // dropdown of a linked receiving ticket). A ticket can be addressed to any
@@ -2083,7 +2112,9 @@ function OperationEntry({
       operationDate: source.operationDate || '',
       operationStartDatetime: '',
       operationEndDatetime: '',
-      productName: source.productName || '',
+      // Keep the source's product; fall back to the configured default when
+      // the source ticket predates the product master.
+      productName: source.productName || defaultProductNameRef.current || '',
       createdBy: '',
       remarks: source.remarks
         ? `Clone of ${source.operationNumber || 'ticket'}: ${source.remarks}`
@@ -2147,7 +2178,7 @@ function OperationEntry({
       return
     }
     if (current.editId !== null) {
-      setEntry(emptyEntry)
+      setEntry(freshEntry())
       setEditId(null)
       setFieldErrors({})
     }
@@ -2242,7 +2273,7 @@ function OperationEntry({
         return
       }
 
-      setEntry(emptyEntry)
+      setEntry(freshEntry())
       setEditId(null)
       setFieldErrors({})
     } catch (error) {
@@ -2311,7 +2342,7 @@ function OperationEntry({
 
   const confirmCloseEditAction = () => {
     setConfirmAction(null)
-    setEntry(emptyEntry)
+    setEntry(freshEntry())
     setEditId(null)
     setFieldErrors({})
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -2341,7 +2372,7 @@ function OperationEntry({
       }
 
       if (editId === entryId) {
-        setEntry(emptyEntry)
+        setEntry(freshEntry())
         setEditId(null)
       }
 
@@ -2359,7 +2390,7 @@ function OperationEntry({
 
   const confirmCancelEditAction = () => {
     setConfirmAction(null)
-    setEntry(emptyEntry)
+    setEntry(freshEntry())
     setEditId(null)
     setFieldErrors({})
   }

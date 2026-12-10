@@ -5074,6 +5074,11 @@ td.preset-result-error {
   color: var(--danger-text);
 }
 
+/* Product Master — the row currently flagged as the default product. */
+.btn-link.active {
+  color: var(--text-muted);
+}
+
 .btn-link:disabled {
   color: var(--text-muted);
   cursor: not-allowed;

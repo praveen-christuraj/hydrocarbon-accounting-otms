@@ -21,6 +21,7 @@ creates them (no existing table is touched).
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    Boolean,
     Column,
     Date,
     DateTime,
@@ -32,6 +33,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.sql import func
@@ -68,6 +70,12 @@ class Product(Base):
     display_order = Column(Integer, nullable=False, default=0)
     description = Column(Text, nullable=True)
     status = Column(String(20), nullable=False, default="Active", index=True)
+    # Single-default flag: exactly one Active product may hold it; entry pages
+    # preload it into the Product field of a brand-new form (see
+    # routers/products.py set_default_product).
+    is_default = Column(
+        Boolean, nullable=False, default=False, server_default=text("FALSE")
+    )
 
     created_by = Column(String(150), nullable=True)
     updated_by = Column(String(150), nullable=True)

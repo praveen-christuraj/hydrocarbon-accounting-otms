@@ -539,6 +539,21 @@ table[border] {
   border-color: var(--border);
 }
 
+/* Product Master — single default product that pre-fills new entry forms. */
+.default-product-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--primary-soft);
+  color: var(--primary);
+  border: 1px solid var(--primary-soft-strong);
+}
+
 .page-gap {
   height: 28px;
 }

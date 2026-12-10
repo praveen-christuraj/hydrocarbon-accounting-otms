@@ -4,6 +4,7 @@ import {
   deleteProduct,
   getProducts,
   invalidateProductOptions,
+  setProductDefault,
   updateProduct,
 } from '../api/productApi'
 import PageHeader from '../components/common/PageHeader'
@@ -197,6 +198,30 @@ function ProductMaster({ loggedInUser }) {
     }
   }
 
+  // Single default product: preloaded into the Product field of every
+  // brand-new entry form. Exactly one product can hold the flag at a time.
+  const handleSetDefault = async (item) => {
+    if (!canEdit) return
+    const makingDefault = !item.isDefault
+    setError('')
+    setSuccess('')
+    try {
+      await setProductDefault(item.id, makingDefault)
+      setSuccess(
+        makingDefault
+          ? `Product "${item.productName}" is now the default — it pre-fills the Product field on new entry forms.`
+          : `Default product cleared — entry forms will open without a preloaded product.`
+      )
+      logUiAction(MODULE, makingDefault ? 'Set Default Product' : 'Clear Default Product', {
+        id: item.id,
+        productName: item.productName,
+      })
+      await load()
+    } catch (defaultError) {
+      setError(defaultError.message || 'Unable to update the default product.')
+    }
+  }
+
   const importConfig = canCreate
     ? {
         fields: IMPORT_FIELDS,
@@ -232,7 +257,7 @@ function ProductMaster({ loggedInUser }) {
     <div className="page">
       <PageHeader
         title="Product Master"
-        description="Products available in every product dropdown across the application. Operational tickets store the selected product name."
+        description="Products available in every product dropdown across the application. Operational tickets store the selected product name. The product marked Default pre-fills the Product field on every new entry form — operators can still change it."
         count={`${items.length} Products · ${activeCount} Active`}
         actions={
           canCreate ? (
@@ -271,7 +296,14 @@ function ProductMaster({ loggedInUser }) {
             {visibleRows.map((item) => (
               <tr key={item.id}>
                 <td>{item.productCode}</td>
-                <td>{item.productName}</td>
+                <td>
+                  {item.productName}
+                  {item.isDefault && (
+                    <span className="default-product-badge" title="Preloads this product on new entry forms">
+                      Default
+                    </span>
+                  )}
+                </td>
                 <td>{item.productCategory || '-'}</td>
                 <td>{item.baseUnit || '-'}</td>
                 <td>{item.defaultDensityKgM3 ?? '-'}</td>
@@ -283,6 +315,20 @@ function ProductMaster({ loggedInUser }) {
                 {(canEdit || canDelete) && (
                   <td>
                     <div className="table-actions">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className={`btn-link${item.isDefault ? ' active' : ''}`}
+                          onClick={() => handleSetDefault(item)}
+                          title={
+                            item.isDefault
+                              ? 'Clear the default product (forms open without a preloaded product)'
+                              : 'Preload this product on every new entry form'
+                          }
+                        >
+                          {item.isDefault ? 'Clear default' : 'Set default'}
+                        </button>
+                      )}
                       {canEdit && (
                         <button type="button" className="btn-link" onClick={() => openEdit(item)}>
                           Edit

@@ -90,7 +90,10 @@ class GenericPayloadAdapter:
         if not transactions:
             return []
 
-        transaction_ids = [tx.id for tx in transactions]
+        # ``transactions`` is a list of (OperationTransaction, layout_type)
+        # rows — unpack before touching ``.id`` (a bare ``tx.id`` on the Row
+        # raises AttributeError: id and 500s /reconciliations/preview).
+        transaction_ids = [transaction.id for transaction, _layout_type in transactions]
         values_by_tx: dict[int, dict[str, object]] = {}
         for value in (
             db.query(OperationTransactionValue)

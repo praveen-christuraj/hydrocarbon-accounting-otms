@@ -3638,8 +3638,17 @@ class ProductUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class ProductDefaultUpdate(BaseModel):
+    """Set (or clear) a product as the single application default product."""
+
+    is_default: bool = True
+
+    model_config = ConfigDict(extra="forbid")
+
+
 class ProductResponse(ProductBase):
     id: int
+    is_default: bool = False
     created_by: Optional[str] = None
     updated_by: Optional[str] = None
     created_at: datetime

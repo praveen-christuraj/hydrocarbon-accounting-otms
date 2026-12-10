@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Modal from '../common/Modal'
 import Icon from '../common/Icon'
 import AlertMessage from '../common/AlertMessage'
@@ -8,6 +8,7 @@ import { autoMapColumns, parseImportFile } from '../../utils/importUtils'
 import { exportRows } from '../../utils/exportUtils'
 import { logUiAction } from '../../utils/actionLogger'
 import { useBulkTemplates } from '../../hooks/useBulkTemplates'
+import useDefaultProduct from '../../hooks/useDefaultProduct'
 import { createOperationEntry } from '../../api/operationEntryApi'
 import { bulkPreviewEntryChecks } from '../../api/entryChecksApi'
 import {
@@ -77,6 +78,16 @@ function OperationEntryBulkImportDialog({
     productName: '',
     createdBy: trim(loggedInUser?.fullName || loggedInUser?.full_name || loggedInUser?.username),
   })
+  // Preload the configured default product into the bulk "Product" default;
+  // the operator can change it before generating the import template.
+  const { productName: defaultProductName } = useDefaultProduct()
+  useEffect(() => {
+    if (!defaultProductName) return
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setDefaults((current) =>
+      current.productName ? current : { ...current, productName: defaultProductName }
+    )
+  }, [defaultProductName])
   const [computeQuantities, setComputeQuantities] = useState(true)
   const [includeExample, setIncludeExample] = useState(true)
   const [showColumns, setShowColumns] = useState(false)

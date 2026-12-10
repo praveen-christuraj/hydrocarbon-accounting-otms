@@ -99,6 +99,7 @@ from app.utils.db_migrations import (
     ensure_export_operations_tables,
     ensure_book_stock_tables,
     ensure_reconciliation_infrastructure,
+    ensure_product_default_column,
     ensure_user_role_multi_role_constraint,
     ensure_operation_transaction_indexes,
     ensure_asset_calibration_table_indexes,
@@ -140,6 +141,7 @@ async def lifespan(app: FastAPI):
     ensure_export_operations_tables()
     ensure_book_stock_tables()
     ensure_reconciliation_infrastructure()
+    ensure_product_default_column()
     ensure_ai_intelligence_tables()
     # The new tables are additive. Historical block balances are left intact;
     # only reserved source masters are added for identifiable old production.
