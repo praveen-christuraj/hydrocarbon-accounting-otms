@@ -31,7 +31,7 @@ from app.models import (
     User,
     VesselStockLedger,
 )
-from app.schemas import ProductCreate, ProductResponse, ProductUpdate
+from app.schemas import ProductCreate, ProductDefaultUpdate, ProductResponse, ProductUpdate
 from app.services.audit_service import create_audit_log
 from app.utils.helpers import clean_optional_text, normalize_code
 
@@ -51,6 +51,7 @@ def build_product_response(product: Product) -> dict:
         "display_order": product.display_order,
         "description": product.description,
         "status": product.status,
+        "is_default": bool(getattr(product, "is_default", False)),
         "created_by": product.created_by,
         "updated_by": product.updated_by,
         "created_at": product.created_at,
@@ -135,9 +136,66 @@ def list_product_options(
             "base_unit": row.base_unit,
             "default_density_kg_m3": row.default_density_kg_m3,
             "status": row.status,
+            "is_default": bool(getattr(row, "is_default", False)),
         }
         for row in rows
     ]
+
+
+@router.post("/{product_id}/default", response_model=ProductResponse)
+def set_default_product(
+    product_id: int,
+    payload: ProductDefaultUpdate,
+    current_user: User = Depends(get_current_user_from_token),
+    db: Session = Depends(get_db),
+):
+    """Mark (or unmark) a product as the application-wide default product.
+
+    Exactly one Active product holds the flag at a time. Entry pages preload
+    it into the Product field of a brand-new form; the user can still change
+    it before saving. Requires ``Edit Product``.
+    """
+    require_user_permission(current_user, "Edit Product", db)
+    row = db.query(Product).filter(Product.id == product_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    want_default = bool(payload.is_default)
+    if want_default and str(row.status or "").strip().lower() != "active":
+        raise HTTPException(
+            status_code=400,
+            detail="Only an Active product can be set as the default product",
+        )
+
+    before = build_product_response(row)
+    if want_default:
+        # Single-default invariant: clear the flag everywhere else first.
+        db.query(Product).filter(
+            Product.is_default.is_(True), Product.id != row.id
+        ).update(
+            {
+                "is_default": False,
+                "updated_by": getattr(current_user, "username", None),
+            },
+            synchronize_session=False,
+        )
+    row.is_default = want_default
+    row.updated_by = getattr(current_user, "username", None)
+
+    create_audit_log(
+        db=db,
+        module_name="Product Master",
+        action="Set Default Product" if want_default else "Clear Default Product",
+        current_user=current_user,
+        entity_type="Product",
+        entity_id=row.id,
+        entity_label=f"{row.product_code} · {row.product_name}",
+        request_path=f"/products/{product_id}/default",
+        details={"before": before, "after": build_product_response(row)},
+    )
+    db.commit()
+    db.refresh(row)
+    return build_product_response(row)
 
 
 @router.post("", response_model=ProductResponse)

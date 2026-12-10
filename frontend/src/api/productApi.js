@@ -18,6 +18,7 @@ const convertFromApi = (item) => ({
   displayOrder: item.display_order ?? 0,
   description: item.description || '',
   status: item.status || 'Active',
+  isDefault: Boolean(item.is_default),
   createdBy: item.created_by || '',
   updatedBy: item.updated_by || '',
   createdAt: item.created_at,
@@ -68,6 +69,17 @@ export const getProductOptions = async ({ force = false } = {}) => {
 export const invalidateProductOptions = () => {
   optionsCache = []
   optionsPromise = null
+}
+
+/**
+ * Set (or clear) a product as the single application default product.
+ * Entry pages preload it into the Product field of a brand-new form; the
+ * user can still change the preloaded value before saving.
+ */
+export const setProductDefault = async (productId, isDefault = true) => {
+  const data = await apiPost(`/products/${productId}/default`, { is_default: isDefault })
+  invalidateProductOptions()
+  return convertFromApi(data)
 }
 
 export const createProduct = async (product) => {

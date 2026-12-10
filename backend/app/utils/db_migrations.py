@@ -2243,3 +2243,26 @@ def ensure_reconciliation_infrastructure():
                 table.name,
                 exc,
             )
+
+
+def ensure_product_default_column():
+    """Add the single-default-product flag used to preload entry forms.
+
+    ``products.is_default`` is new: on an existing deployment ``create_all``
+    does not alter an already-created table, so the nullable-safe ALTER runs
+    here (idempotent). Fresh databases get the column from the model itself.
+    """
+    inspector = inspect(engine)
+    if "products" not in inspector.get_table_names():
+        return
+    columns = {column["name"] for column in inspector.get_columns("products")}
+    if "is_default" in columns:
+        return
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "ALTER TABLE products ADD COLUMN is_default "
+                "BOOLEAN NOT NULL DEFAULT FALSE"
+            )
+        )
+    logger.info("Product master: added products.is_default default-product flag")
