@@ -2545,8 +2545,8 @@ def rebuild_tank_stock_running_balances(
     product_name: str | None,
 ):
     query = db.query(TankStockLedger).filter(
-        TankStockLedger.location_code.ilike(location_code),
-        TankStockLedger.tank_asset_code.ilike(tank_asset_code),
+        func.lower(TankStockLedger.location_code) == location_code.lower(),
+        func.lower(TankStockLedger.tank_asset_code) == tank_asset_code.lower(),
         TankStockLedger.status == "Active",
     )
 
@@ -2766,6 +2766,14 @@ def sync_and_rebuild_location_tank_stock_ledger(
     }
 
 
+def lock_tank_for_posting(db: Session, transaction: OperationTransaction):
+    # Use the same lock before reading the chain for a correction or inserting
+    # a new snapshot. Row locks on existing ledger rows alone allow phantoms.
+    return db.query(Asset.id).filter(
+        Asset.asset_code == transaction.primary_asset_code
+    ).with_for_update().first()
+
+
 def create_tank_stock_ledger_from_approved_transaction(
     db: Session,
     transaction: OperationTransaction,
@@ -2778,6 +2786,7 @@ def create_tank_stock_ledger_from_approved_transaction(
     if not is_tank_gauging_transaction(db, transaction):
         return None
 
+    lock_tank_for_posting(db, transaction)
     existing_ledger = (
         db.query(TankStockLedger)
         .filter(

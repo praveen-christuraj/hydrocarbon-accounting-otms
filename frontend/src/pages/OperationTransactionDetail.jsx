@@ -1,4 +1,4 @@
-import { HistoricalReview } from '../components/HistoricalCorrections'
+import { HistoricalReview, RevisionPanel } from '../components/HistoricalCorrections'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
@@ -2351,7 +2351,7 @@ function TicketDetail({ transactionId, loggedInUser }) {
 
   const pendingCorrectionRequest = correctionRequests.find((request) => {
     return Number(request.transaction_id) === Number(transaction?.id) &&
-      ['Pending Admin Review', 'Historical Pending', 'Historical Approved'].includes(request.status)
+      ['Pending Admin Review', 'Historical Pending', 'Historical Approved', 'Historical Submitted'].includes(request.status)
   })
 
   const approvedCorrectionDeadline = transaction?.correctionDeadline
@@ -2365,6 +2365,22 @@ function TicketDetail({ transactionId, loggedInUser }) {
     transaction?.correctionOriginInScope !== false &&
     hasPermission('Review Historical Ticket Correction') &&
     Number(pendingCorrectionRequest.requested_by_user_id) !== Number(loggedInUser?.id)
+
+  const revisionOwner = Number(pendingCorrectionRequest?.requested_by_user_id) === Number(loggedInUser?.id)
+  const showRevision = ['Historical Approved', 'Historical Submitted'].includes(pendingCorrectionRequest?.status) &&
+    transaction?.correctionOriginInScope !== false &&
+    hasPermission(revisionOwner ? 'Request Historical Ticket Correction' : 'Review Historical Ticket Correction')
+
+  const onDecision = (result) => {
+    setCorrectionRequests((rows) => rows.map((row) => row.id === result.id ? result : row))
+    if (result.status === 'Historical Applied') {
+      notifySuccess('Ticket re-approved and stock balances updated.')
+      loadTransactionDetail()
+      loadStatusHistory()
+    } else {
+      notifySuccess('Request closed. The approved ticket is unchanged.')
+    }
+  }
 
   const onReviewed = (result) => {
     setCorrectionRequests((rows) => rows.map((row) => row.id === result.id ? result : row))
@@ -2997,6 +3013,12 @@ function TicketDetail({ transactionId, loggedInUser }) {
         )}
       </div>
 
+      {showRevision && (
+        <RevisionPanel key={pendingCorrectionRequest.id} request={pendingCorrectionRequest}
+          owner={revisionOwner} onDecision={onDecision}
+          canEdit={canSubmitTransactionBase && canReviewTransaction && hasPermission('Edit Operation Entry')}
+          canApprove={canApproveTransactionBase && canReviewTransaction} />
+      )}
       {canReviewHistorical && (
         <HistoricalReview key={pendingCorrectionRequest.id} request={pendingCorrectionRequest} onReviewed={onReviewed} />
       )}

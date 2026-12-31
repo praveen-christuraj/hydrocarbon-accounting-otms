@@ -2819,3 +2819,17 @@ from app.models_reconciliation import (  # noqa: E402,F401
     ReconciliationDecision,
     ReconciliationCoverage,
 )
+
+
+class HistoricalRevision(Base):
+    """One immutable proposal per authorization, retained after the decision."""
+    __tablename__ = "historical_revisions"
+
+    request_id = Column(Integer, ForeignKey("approved_transaction_correction_requests.id"), primary_key=True)
+    original = Column(JSONB, nullable=False)
+    proposal = Column(JSONB, nullable=False)
+    impact = Column(JSONB, nullable=False)
+    submitted_at = Column(DateTime, nullable=False, server_default=func.now())
+    decided_by = Column(Integer, ForeignKey("users.id"))
+    decided_at = Column(DateTime)
+    decision_remarks = Column(Text)

@@ -2,7 +2,7 @@
 
 ## Access
 
-Deploy the frontend and backend together. At backend startup, the existing permission catalog sync registers the two new permissions under **Operation Transaction Register**. No new database tables or columns are required.
+Deploy the frontend and backend together. At backend startup, the existing permission catalog sync registers the two new permissions under **Operation Transaction Register**. Backend startup creates the historical_revisions table through the existing SQLAlchemy startup process. Existing ticket and ledger columns are unchanged. Back up the database and verify table creation in staging before rollout.
 
 Both users need **View Operation Transaction** and access to the ticket's origin. Assign **Request Historical Ticket Correction** to requesters and **Review Historical Ticket Correction** to reviewers. The existing Admin and Super Admin roles retain their permission override. Even administrators cannot decide their own requests.
 
@@ -23,6 +23,21 @@ Both users need **View Operation Transaction** and access to the ticket's origin
 | --- | --- |
 | Historical Pending | Awaits an independent decision. Duplicate requests are blocked. |
 | Historical Rejected | The reason stays in the ticket history. An authorized user can submit a new request. |
-| Historical Approved | Authorization is recorded. The ticket stays locked until the accounting safeguards are implemented. |
+| Historical Approved | Only the original requester can prepare an edit. The approved ticket remains live. |
+| Historical Submitted | An independent reviewer can preview and decide the proposed revision. |
+| Historical Applied | The ticket has been re-approved. Updated stock, affected draft reconciliation flags and audit entries are committed together. |
 
-Stage 2 leaves ticket values, approvals, movements, reports and stock balances unchanged. It creates no ledger hold or revocation task. Approval does not schedule an automatic update. Stage 3 will need to revalidate each authorization and account for downstream effects before any edit can take effect.
+## Prepare and apply changes
+
+1. The requester also needs **Edit Operation Entry**, **Review Operation Transaction** and **Submit Operation Transaction**. Reopen the authorized ticket in the register and choose **Edit historical ticket**. Verify the original measurements and the calculated quantities against the source records, especially when calibration or master data has changed.
+2. Choose **Submit correction for review** and confirm. The backend simulates the edit and stock rebuild in a database savepoint, rolls it back and stores the proposal and impact separately. Reports continue using the approved ticket.
+3. The reviewer opens **Historical reviews** and selects the submitted ticket. Choose **Preview accounting impact**. Check the field changes, stock changes for every listed ticket and draft reconciliations. Enter remarks. **Approve and apply changes** also requires **Review Operation Transaction** and **Approve Operation Transaction**. Normal location and workflow rules still apply.
+4. Approval rechecks requester access, the original ticket, movement dependencies, reconciliations and recalculated impact. The ledger uses the effective gauging date and time. Later physical snapshots retain their measured stock while the system recalculates prior stock and movement. Recreate affected draft reconciliations before submission.
+5. If checks fail, the original approval remains in effect. Retry transient failures after checking the ticket status. For stale proposals choose **Reject changes** and request a new review. Reviewers can also **Withdraw authorization** on an authorized ticket before submission. Use the request number in the audit log for decision details. Original and proposed values remain in historical_revisions after a submitted revision is decided.
+
+## Scope and safeguards
+
+- Supported layouts are standalone **Tank Gauging** with an active ledger and **Standard Form**. The original template, operation type, asset, locations and product are fixed. No automatic edits are made to manually entered book stock.
+- Convoys, vessel stock, linked receiver tickets, trip records, tanker acknowledgements and active movement mappings require separate resolution. Historical revision does not reopen them. An affected successor with a movement link can also block a proposal.
+- Missing stock, correction holds, invalid quantities, contradictory receipt or dispatch direction, submitted reconciliations and signed-off reconciliations block application. Dates between affected snapshots are included in reconciliation checks. The stock calculation uses the existing entry calculator and ledger rules. Reviewers should verify the calibration, units and calculated values before applying changes.
+- The ordinary 24-hour correction process is unchanged. A historical request creates no ledger hold. Only final approval replaces approved values.

@@ -313,6 +313,7 @@ function AppContent({
 }) {
 
   const location = useLocation()
+  const historicalEdit = new URLSearchParams(location.search).has('historicalRequest')
   const hasPermission = (permissionName) => userHasPermission(loggedInUser, permissionName)
   return (
     <AppShell loggedInUser={loggedInUser} onLogout={onLogout}>
@@ -1095,10 +1096,13 @@ function AppContent({
             element={
               <PermissionGuard
                 loggedInUser={loggedInUser}
-                anyOfPermissions={['Create Operation Entry', 'Create Receiving Ticket']}
-                fallbackMessage="You do not have permission to create operation entries."
+                anyOfPermissions={historicalEdit ? [] : ['Create Operation Entry', 'Create Receiving Ticket']}
+                requiredPermissions={historicalEdit ? ['Request Historical Ticket Correction',
+                  'Edit Operation Entry', 'Review Operation Transaction', 'Submit Operation Transaction'] : []}
+                fallbackMessage="You do not have permission for this operation entry action."
               >
                 <OperationEntry
+                  key={location.search}
                   operationTypes={operationTypes}
                   operationTemplates={operationTemplates}
                   locations={locations}

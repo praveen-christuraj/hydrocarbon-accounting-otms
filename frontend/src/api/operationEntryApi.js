@@ -178,3 +178,20 @@ export const getLinkedSenderTicket = async (transactionId) => {
 export const deleteOperationEntry = async (entryId) => {
   return apiDelete(`/operation-entries/${entryId}`)
 }
+const revisionPath = (ticket, request) =>
+  `/operation-transactions/${ticket}/historical-corrections/${request}/revision`
+
+export const getHistoricalRevision = (ticket, request, signal) =>
+  apiGet(revisionPath(ticket, request), { signal })
+
+export const getHistoricalEntry = async (ticket, request, signal) => {
+  const data = await getHistoricalRevision(ticket, request, signal)
+  if (!data.entry) throw new Error('This request is no longer open for editing.')
+  return convertOperationEntryFromApi(data.entry)
+}
+
+export const submitHistoricalEntry = (ticket, request, entry) =>
+  apiPost(revisionPath(ticket, request), convertOperationEntryToApi(entry))
+
+export const decideHistoricalRevision = (ticket, request, approve, remarks) =>
+  apiPost(`${revisionPath(ticket, request)}/decision`, { approve, remarks })

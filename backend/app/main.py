@@ -280,7 +280,7 @@ from app.routers import (
     admin_db_browser, analytics, asset_assignments, asset_calibration_tables, asset_types, assets,
     assistant,
     audit_logs, auth, backup_restore, barge_seal_master, barge_trip_tracking,
-    calibration_templates, company_report_profiles, correction_requests, dashboard,
+    calibration_templates, company_report_profiles, correction_requests, historical_revisions, dashboard,
     entry_checks,
     export_operations,
     book_stock,
@@ -314,6 +314,7 @@ app.include_router(barge_trip_tracking.router)
 app.include_router(calibration_templates.router)
 app.include_router(company_report_profiles.router)
 app.include_router(correction_requests.router)
+app.include_router(historical_revisions.router)
 app.include_router(dashboard.router)
 app.include_router(flowmeter_configs_records.router)
 app.include_router(location_operation_availability.router)

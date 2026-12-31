@@ -47,6 +47,7 @@ router = APIRouter(prefix="/operation-transactions", tags=["Correction Requests"
 
 
 # Only the standard pending status activates stock holds and revoke tasks.
+HIST_SUBMITTED = "Historical Submitted"
 HIST_PENDING = "Historical Pending"
 HIST_APPROVED = "Historical Approved"
 HIST_REJECTED = "Historical Rejected"
@@ -239,7 +240,7 @@ def create_approved_transaction_correction_request(
         .filter(
             ApprovedTransactionCorrectionRequest.transaction_id == transaction.id,
             ApprovedTransactionCorrectionRequest.status.in_(
-                ["Pending Admin Review", HIST_PENDING, HIST_APPROVED]
+                ["Pending Admin Review", HIST_PENDING, HIST_APPROVED, HIST_SUBMITTED]
             ),
         )
         .first()
@@ -407,7 +408,7 @@ def pending_historical_corrections(
     query = (
         db.query(request, OperationTransaction.origin_location_code)
         .join(OperationTransaction, OperationTransaction.id == request.transaction_id)
-        .filter(request.status == HIST_PENDING, request.requested_by_user_id != current_user.id)
+        .filter(request.status.in_([HIST_PENDING, HIST_SUBMITTED]), request.requested_by_user_id != current_user.id)
     )
     allowed = get_user_location_codes(current_user, db)
     if allowed is not None:
@@ -418,7 +419,7 @@ def pending_historical_corrections(
     return {
         "has_more": len(rows) > size,
         "rows": [
-            {"request_number": row.request_number, "transaction_id": row.transaction_id,
+            {"status": row.status, "request_number": row.request_number, "transaction_id": row.transaction_id,
              "ticket_number": row.ticket_number, "location_code": location,
              "request_type": row.request_type, "requested_by_display": row.requested_by_display}
             for row, location in rows[:size]

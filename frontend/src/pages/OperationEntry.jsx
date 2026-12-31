@@ -1,3 +1,4 @@
+import { getHistoricalEntry, submitHistoricalEntry } from '../api/operationEntryApi'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import useKeyboardShortcuts from '../hooks/useKeyboardShortcuts'
@@ -910,8 +911,16 @@ function OperationEntry({
       )
     )
 
+  const location = useLocation()
+  const navigate = useNavigate()
+  const params = new URLSearchParams(location.search)
+  const historical = params.has('historicalRequest')
+  const requestId = Number(params.get('historicalRequest'))
+  const ticketId = Number(params.get('ticket'))
+  const [revisionError, setRevisionError] = useState('')
   const canCreateOperationEntry = useMemo(() => {
     if (isAdminBootstrap) return true
+    if (historical) return hasPermission('Edit Operation Entry') && hasPermission('Request Historical Ticket Correction')
     // Create Receiving Ticket (PERMISSION_CRITERIA_MODEL.md, section 7.1) lets
     // a receiving terminal save the receiving ticket of an approved sender
     // ticket without the general Create Operation Entry right. The backend
@@ -920,7 +929,7 @@ function OperationEntry({
       hasPermission('Create Operation Entry') ||
       hasPermission('Create Receiving Ticket')
     )
-  }, [loggedInUser])
+  }, [loggedInUser, historical])
 
   const canCancelOperationTransaction = useMemo(() => {
     if (isAdminBootstrap) return true
@@ -1076,8 +1085,6 @@ function OperationEntry({
   const editablePageSize = usePageSize()
   const [selectedTemplateLayout, setSelectedTemplateLayout] = useState(null)
 
-  const location = useLocation()
-  const navigate = useNavigate()
   const [prefillApplied, setPrefillApplied] = useState(false)
 
   const normalizeCode = (value) => String(value ?? '').trim().toLowerCase()
@@ -2080,6 +2087,14 @@ function OperationEntry({
       return
     }
 
+    if (historical) {
+      if (!ticketId || !requestId || editId !== ticketId) return
+      setConfirmAction({
+        type: 'submit',
+        message: 'Have you reviewed the corrected values? Submit them for independent approval? The original ticket and stock remain unchanged until approval.',
+      })
+      return
+    }
     const actionLabel = editId === null ? 'save' : 'update'
     setConfirmAction({
       type: 'submit',
@@ -2223,7 +2238,7 @@ function OperationEntry({
     // is inside a field.
     alwaysOn: SHORTCUTS_ALWAYS_ON,
     // Do not steal keys while a full-screen dialog owns the interaction.
-    enabled: !bulkImportOpen && !showShortcutsHelp,
+    enabled: !historical && !bulkImportOpen && !showShortcutsHelp,
   })
 
 
@@ -2242,6 +2257,14 @@ function OperationEntry({
           String(entry.operationDate || '').trim() || resolveOperationDate(entry),
       }
 
+      if (historical) {
+        if (!ticketId || !requestId || editId !== ticketId) throw new Error('Reopen this correction from the original ticket.')
+        logUiAction('Operation Entry', 'Submit historical revision', { ticketId, requestId })
+        await submitHistoricalEntry(ticketId, requestId, payload)
+        notifySuccess('Changes submitted for independent review. Stock remains unchanged.')
+        navigate(`/operation-transactions/${ticketId}`, { replace: true })
+        return
+      }
       if (editId === null) {
         saved = await createOperationEntry({ ...payload, status: 'Draft' })
         notifySuccess('Operation Entry saved successfully')
@@ -2297,9 +2320,11 @@ function OperationEntry({
 
   const confirmEditAction = () => {
     if (!confirmAction?.data) return
-    const entryToEdit = confirmAction.data
+    populateEntry(confirmAction.data)
     setConfirmAction(null)
+  }
 
+  const populateEntry = useCallback((entryToEdit) => {
     setEntry({
       linkedTicketId: entryToEdit.linkedTicketId || null,
       operationTypeCode: entryToEdit.operationTypeCode,
@@ -2312,8 +2337,8 @@ function OperationEntry({
       receiverLocationCode: entryToEdit.receiverLocationCode || '',
       operationDate: entryToEdit.operationDate || '',
       operationStartDatetime:
-        entryToEdit.operationStartDatetime?.slice(0, 16) || '',
-      operationEndDatetime: entryToEdit.operationEndDatetime?.slice(0, 16) || '',
+        entryToEdit.operationStartDatetime?.slice(0, historical ? undefined : 16) || '',
+      operationEndDatetime: entryToEdit.operationEndDatetime?.slice(0, historical ? undefined : 16) || '',
       productName: entryToEdit.productName || '',
       createdBy: entryToEdit.createdBy || '',
       remarks: entryToEdit.remarks || '',
@@ -2334,13 +2359,30 @@ function OperationEntry({
     setEditId(entryToEdit.id)
     setFieldErrors({})
     window.scrollTo({ top: 0, behavior: 'smooth' })
-  }
+  }, [historical])
+
+  useEffect(() => {
+    if (!historical) return
+    const controller = new AbortController()
+    getHistoricalEntry(ticketId, requestId, controller.signal)
+      .then((source) => {
+        if (!controller.signal.aborted) populateEntry({ ...source, status: 'Draft' })
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted) setRevisionError(error.message)
+      })
+    return () => controller.abort()
+  }, [historical, ticketId, requestId, populateEntry])
 
   const handleCloseEdit = () => {
     setConfirmAction({ type: 'closeEdit', message: 'Close editing window?\n\nAny unsaved changes will be lost.' })
   }
 
   const confirmCloseEditAction = () => {
+    if (historical) {
+      navigate(`/operation-transactions/${ticketId}`, { replace: true })
+      return
+    }
     setConfirmAction(null)
     setEntry(freshEntry())
     setEditId(null)
@@ -2437,6 +2479,13 @@ function OperationEntry({
     }
   }
 
+  if (historical && (!ticketId || !requestId || editId !== ticketId)) {
+    return <section className="info-box">
+      <p role="status">{revisionError || 'Loading authorized ticket…'}</p>
+      <button type="button" onClick={() => navigate('/operation-transactions')}>Return to register</button>
+    </section>
+  }
+
   return (
     <div className="operation-entry-page">
       {confirmAction && (
@@ -2456,6 +2505,10 @@ function OperationEntry({
           </div>
         </div>
       )}
+      {historical ? <section className="info-box">
+        <h2>Historical correction · Ticket #{ticketId}</h2>
+        <p>Review all quantities before submitting. The original approval stays in force until an independent reviewer approves the recalculated balances.</p>
+      </section> : (
       <div className="page-title">
         <div>
           <h2>Operation Entry</h2>
@@ -2496,6 +2549,7 @@ function OperationEntry({
         </div>
       </div>
 
+      )}
       {!canCreateOperationEntry && (
         <div className="info-box">
           You have view-only access. Assign <strong>Create Operation Entry</strong> to create or edit tickets, and <strong>Cancel Operation Transaction</strong> to cancel them.
@@ -2523,7 +2577,7 @@ function OperationEntry({
             name="operationTypeCode"
             value={entry.operationTypeCode}
             onChange={handleChange}
-            disabled={!canCreateOperationEntry || (isLinkedEntry && operationTypeChoices.length <= 1)}
+            disabled={historical || !canCreateOperationEntry || (isLinkedEntry && operationTypeChoices.length <= 1)}
           >
             <option value="">Select Operation Type</option>
 
@@ -2531,7 +2585,7 @@ function OperationEntry({
               <option
                 key={operationType.id}
                 value={operationType.operationTypeCode}
-                disabled={operationType.disabled}
+                disabled={historical || operationType.disabled}
               >
                 {operationType.operationTypeName} (
                 {operationType.operationTypeCode})
@@ -2547,7 +2601,7 @@ function OperationEntry({
             name="operationTemplateId"
             value={entry.operationTemplateId}
             onChange={handleChange}
-            disabled={!selectedOperationType || !canCreateOperationEntry}
+            disabled={historical || !selectedOperationType || !canCreateOperationEntry}
           >
             <option value="">
               {selectedOperationType
@@ -2572,7 +2626,7 @@ function OperationEntry({
             name="primaryAssetCode"
             value={entry.primaryAssetCode}
             onChange={handleAssetChange}
-            disabled={!selectedOperationType || !canCreateOperationEntry || isLinkedEntry}
+            disabled={historical || !selectedOperationType || !canCreateOperationEntry || isLinkedEntry}
           >
             <option value="">
               {selectedOperationType ? 'Select Asset' : 'Select Operation First'}
@@ -2604,7 +2658,7 @@ function OperationEntry({
               value={entry.convoyNumber}
               onChange={handleChange}
               placeholder="Example: CNV-2026-001"
-              disabled={!canCreateOperationEntry || isLinkedEntry}
+              disabled={historical || !canCreateOperationEntry || isLinkedEntry}
             />
           </div>
         )}
@@ -2614,7 +2668,7 @@ function OperationEntry({
             name="senderLocationCode"
             value={entrySenderCode(entry)}
             onChange={handleChange}
-            disabled={selectedAsset?.assetScope === 'Local' || !canCreateOperationEntry || isLinkedEntry}
+            disabled={historical || selectedAsset?.assetScope === 'Local' || !canCreateOperationEntry || isLinkedEntry}
           >
             <option value="">Select Sender Location</option>
 
@@ -2642,7 +2696,7 @@ function OperationEntry({
             name="receiverLocationCode"
             value={entryReceiverCode(entry)}
             onChange={handleChange}
-            disabled={!canCreateOperationEntry || isLinkedEntry}
+            disabled={historical || !canCreateOperationEntry || isLinkedEntry}
           >
             <option value="">None</option>
 
@@ -2665,7 +2719,7 @@ function OperationEntry({
             value={entry.productName}
             onChange={handleChange}
             placeholder="Select product"
-            disabled={!canCreateOperationEntry}
+            disabled={historical || !canCreateOperationEntry}
             required
           />
           <small>The list comes from Configurations → Product Master.</small>
@@ -2679,7 +2733,7 @@ function OperationEntry({
             value={entry.createdBy}
             onChange={handleChange}
             placeholder="Auto-filled by backend if blank"
-            disabled={!canCreateOperationEntry}
+            disabled={historical || !canCreateOperationEntry}
           />
         </div>
 
@@ -2821,7 +2875,7 @@ function OperationEntry({
 
         <div className="form-actions">
           <button type="submit" disabled={loading || !canCreateOperationEntry}>
-            {loading ? 'Saving...' : editId === null ? 'Save Draft' : 'Update Draft'}
+            {loading ? 'Saving...' : historical ? 'Submit correction for review' : editId === null ? 'Save Draft' : 'Update Draft'}
           </button>
 
           {editId !== null && (
@@ -2832,6 +2886,7 @@ function OperationEntry({
         </div>
       </form>
 
+      {!historical && <>
       <div className="section-title">
         <h3>Editable Operation Entries</h3>
         <p>
@@ -2956,7 +3011,8 @@ function OperationEntry({
         Register.
       </div>
 
-      {canCreateOperationEntry && (
+      </>}
+      {!historical && canCreateOperationEntry && (
         <OperationEntryBulkImportDialog
           open={bulkImportOpen}
           onClose={() => setBulkImportOpen(false)}

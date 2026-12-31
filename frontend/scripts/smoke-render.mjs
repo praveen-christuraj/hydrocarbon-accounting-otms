@@ -1000,7 +1000,7 @@ globalThis.fetch = async (input, init = {}) => {
     return jsonResponse({ rows: [historicalReview], has_more: false })
   }
   if (path.startsWith('/operation-transactions')) {
-    if (path === '/operation-transactions/31' || path === '/operation-transactions/32') {
+    if (/^\/operation-transactions\/3[1-4]$/.test(path)) {
       const id = Number(path.split('/').pop())
       return jsonResponse({
         ...operationTransactions[0], id, status: 'Approved', ticket_number: 'HIST-' + id,
@@ -1014,6 +1014,27 @@ globalThis.fetch = async (input, init = {}) => {
       return jsonResponse({ ...historicalReview, ...body, id: 41, transaction_id: 31,
         request_number: 'REVIEW-41', requested_by_user_id: me.id })
     }
+    if (path === '/operation-transactions/33/correction-requests') return jsonResponse([
+      { ...historicalReview, transaction_id: 33, status: 'Historical Submitted' },
+    ])
+    if (path === '/operation-transactions/33/historical-corrections/42/revision') return jsonResponse({
+      status: 'Historical Submitted', impact: { changes: { payload: [{ nsv: 100 }, { nsv: 110 }] },
+        stock_rows_checked: 2, balances: [{ ticket: 'NEXT-01', changes: { previous_stock_nsv_bbl: [100, 110] } }],
+        draft_runs: ['RUN-101'] },
+    })
+    if (path === '/operation-transactions/33/historical-corrections/42/revision/decision') {
+      const body = JSON.parse(init.body)
+      return jsonResponse({ status: body.approve && body.remarks ? 'Historical Applied' : 'Historical Rejected' })
+    }
+    if (path === '/operation-transactions/34/correction-requests') return jsonResponse([
+      { ...historicalReview, transaction_id: 34, status: 'Historical Approved', requested_by_user_id: me.id },
+    ])
+    if (path === '/operation-transactions/34/historical-corrections/42/revision') return jsonResponse({
+      entry: { transaction: { ...operationTransactions[0], id: 34, operation_type_code: 'TANK_GAUGING',
+        primary_asset_code: 'TK-001', origin_location_code: 'LOC001', status: 'Approved' },
+        operation_template_id: 1, values: operationTemplatesFixture[0].fields.map((v) =>
+          ({ ...v, field_value: v.data_type === 'JSON' ? {} : 'ORIGINAL' })) },
+    })
     if (path === '/operation-transactions/32/correction-requests') return jsonResponse([historicalReview])
     if (path === '/operation-transactions/32/historical-corrections/42/decision' && method === 'POST') {
       const body = JSON.parse(init.body)
@@ -1954,6 +1975,34 @@ try {
         await flush(150)
         check('historical request appears in history', text(q('.main-content')).includes('REVIEW-41'))
         check('requester cannot review own request', !q('#historical-remarks'))
+      }
+    }
+    if (path === '/operation-transactions/33') {
+      const button = (label) => qa('button').find((b) => text(b) === label)
+      const approve = button('Approve and apply changes')
+      check('final decision requires impact review', Boolean(approve?.disabled))
+      if (approve) {
+        setValue(q('#revision-remarks'), 'Checked successor stock')
+        await flush()
+        check('remarks alone cannot apply changes', approve.disabled)
+        click(button('Preview accounting impact'))
+        await flush(150)
+        check('impact includes stock and reconciliation', text(q('.main-content')).includes('NEXT-01')
+          && text(q('.main-content')).includes('RUN-101') && !approve.disabled)
+        click(approve)
+        await flush(150)
+        check('approved revision closes the request', text(q('.main-content')).includes('Historical Applied'))
+      }
+    }
+    if (path === '/operation-transactions/34') {
+      const edit = qa('a').find((a) => text(a) === 'Edit historical ticket')
+      check('requester can prepare authorized changes', Boolean(edit))
+      if (edit) {
+        click(edit)
+        await flush(450)
+        check('historical editor isolates proposal from normal saves',
+          text(q('.main-content')).includes('Submit correction for review') &&
+          !text(q('.main-content')).includes('Editable Operation Entries'))
       }
     }
     if (path === '/operation-transactions/32') {

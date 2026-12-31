@@ -685,6 +685,12 @@ def update_operation_entry(
     current_user: User = Depends(get_current_user_from_token),
     db: Session = Depends(get_db),
 ):
+    result = _update_operation_entry(transaction_id, entry, current_user, db)
+    db.commit()
+    return result
+
+
+def _update_operation_entry(transaction_id, entry, current_user, db):
     # A receiver editing its own Draft receiving ticket needs the general
     # entry edit right or the scoped receiving capability. The link is stored
     # on the ticket (the edit form does not resend linked_ticket_id), so the
@@ -868,7 +874,7 @@ def update_operation_entry(
         },
     )
 
-    db.commit()
+    db.flush()
     db.refresh(existing_transaction)
 
     return build_operation_entry_response(existing_transaction, db)

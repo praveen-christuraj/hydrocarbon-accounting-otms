@@ -1902,6 +1902,12 @@ def update_operation_transaction_status(
     current_user: User = Depends(get_current_user_from_token),
     db: Session = Depends(get_db),
 ):
+    result = _update_operation_transaction_status(transaction_id, status_update, current_user, db)
+    db.commit()
+    return result
+
+
+def _update_operation_transaction_status(transaction_id, status_update, current_user, db):
     transaction = (
         db.query(OperationTransaction)
         .filter(OperationTransaction.id == transaction_id)
@@ -2175,7 +2181,7 @@ def update_operation_transaction_status(
         },
     )
 
-    db.commit()
+    db.flush()
     db.refresh(transaction)
 
     return {

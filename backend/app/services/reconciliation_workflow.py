@@ -492,6 +492,9 @@ def submit_run(
     current_user: User | None,
     request_path: str | None = None,
 ) -> ReconciliationRun:
+    db.refresh(run, with_for_update=True)
+    if run.is_stale == "Yes":
+        raise ReconciliationError("Evidence changed. Create a fresh reconciliation run.", code="stale_run")
     if run.status != "DRAFT":
         raise ReconciliationError(
             f"Only a DRAFT run can be submitted (current: {run.status})", code="invalid_transition"
