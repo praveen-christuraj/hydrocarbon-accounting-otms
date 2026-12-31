@@ -241,7 +241,7 @@ form button[type='submit']:hover:not(:disabled) {
   background: var(--primary-hover);
 }
 
-form button[type='button'] {
+form button[type='button']:where(:not(.password-toggle)) {
   background: var(--surface);
   color: var(--text-secondary);
   border-color: var(--border-strong);
@@ -249,7 +249,7 @@ form button[type='button'] {
   margin-top: 16px;
 }
 
-form button[type='button']:hover:not(:disabled) {
+form button[type='button']:where(:not(.password-toggle)):hover:not(:disabled) {
   background: var(--btn-ghost-hover);
   color: var(--text);
 }
@@ -1141,36 +1141,40 @@ table[border] {
 
 .password-input-wrapper {
   position: relative;
+  width: 100%;
+  min-width: 0;
 }
 
 .password-input-wrapper input {
-  padding-right: 48px;
+  width: 100%;
+  min-width: 0;
+  padding-right: 44px;
 }
 
 .password-toggle {
   position: absolute;
-  top: -15px;
-  bottom: 10px;
-  right: 6px;
-  width: 34px;
+  inset: 2px 2px 2px auto;
+  width: var(--control-height);
+  min-width: 0;
+  min-height: 0;
   margin: 0;
   padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   background: transparent;
-  border: none;
+  color: var(--text-muted);
+  border: 0;
   border-radius: 6px;
-  cursor: pointer;
-  font-size: 15px;
-  color: var(--text-faint);
   line-height: 1;
-  z-index: 2;
 }
 
 .password-toggle:hover {
-  color: var(--text-secondary);
-  background: rgba(148, 163, 184, 0.12);
+  color: var(--text);
+  background: var(--btn-ghost-hover);
+}
+
+.password-toggle:focus-visible {
+  outline-offset: -2px;
 }
 
 /* Password strength bar */
@@ -5873,11 +5877,6 @@ table[border] {
 }
 .login-input::placeholder { color: #9aa8ba; }
 
-.password-input-wrapper {
-  position: relative;
-  width: 100%;
-}
-
 .login-page-new .password-input-wrapper .login-input {
   padding-right: 48px;
 }
@@ -6579,7 +6578,7 @@ tr.is-selected > td {
 
 .profile-security-page .security-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 16px;
   margin-bottom: 24px;
 }
@@ -6637,8 +6636,24 @@ tr.is-selected > td {
   line-height: 1.5;
 }
 
-.security-form > div + div {
-  margin-top: 10px;
+/* Password cards can be narrower than the global two-column form. */
+.security-form,
+.force-change-card form {
+  grid-template-columns: minmax(0, 1fr);
+  margin-bottom: 0;
+}
+
+.security-form input,
+.force-change-card input {
+  min-width: 0;
+  width: 100%;
+}
+
+.security-form .security-actions-wrap button,
+.force-change-card .force-change-footer button {
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .password-policy-checklist {
@@ -6649,7 +6664,7 @@ tr.is-selected > td {
   border-radius: 6px;
   background: var(--surface-2);
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
   gap: 4px 14px;
 }
 
@@ -6859,12 +6874,10 @@ button.btn-compact {
   line-height: 1.5;
 }
 
-.force-change-card form > div + div {
-  margin-top: 12px;
-}
-
 .force-change-footer {
   display: flex;
+  flex-flow: row wrap;
+  gap: 8px;
   justify-content: space-between;
   align-items: center;
   margin-top: 18px;

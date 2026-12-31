@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import Icon from '../components/common/Icon'
 import AlertMessage from '../components/common/AlertMessage'
 import PageHeader from '../components/common/PageHeader'
@@ -62,12 +62,14 @@ const accountStateLabel = (row) => {
 // ---------------------------------------------------------------------------
 
 function PasswordField({ label, value, onChange, error, autoComplete = 'new-password', hint }) {
+  const inputId = useId()
   const [visible, setVisible] = useState(false)
   return (
     <div>
-      <label>{label}</label>
+      <label htmlFor={inputId}>{label}</label>
       <div className="password-input-wrapper">
         <input
+          id={inputId}
           type={visible ? 'text' : 'password'}
           value={value}
           onChange={onChange}
@@ -78,8 +80,8 @@ function PasswordField({ label, value, onChange, error, autoComplete = 'new-pass
           type="button"
           className="password-toggle"
           onClick={() => setVisible((previous) => !previous)}
-          tabIndex={-1}
-          aria-label={visible ? 'Hide password' : 'Show password'}
+          aria-controls={inputId}
+          aria-label={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
         >
           <Icon name={visible ? 'eyeOff' : 'eye'} size={16} />
         </button>

@@ -1892,6 +1892,24 @@ try {
       }
     }
 
+    if (path === '/profile-security') {
+      const toggles = qa('.security-form .password-toggle')
+      const inputs = qa('.security-form input')
+      check('three password fields start masked', toggles.length === 3 && inputs.length === 3 &&
+        inputs.every((field) => field.type === 'password'))
+      for (const [index, button] of toggles.entries()) {
+        const field = inputs[index]
+        check('password control is keyboard accessible and labelled', button.tabIndex === 0 &&
+          button.type === 'button' && button.getAttribute('aria-controls') === field.id && field.labels?.length === 1)
+        click(button)
+        await flush(50)
+        check('only the chosen password is revealed', inputs.every((input, i) =>
+          input.type === (index === i ? 'text' : 'password')))
+        click(button)
+        await flush(50)
+        check('visibility control masks password again', field.type === 'password')
+      }
+    }
     const pageCalls = apiCalls.slice(startCall)
     if (path === '/shuttle-tracking') {
       const reads = pageCalls.filter((call) => call.startsWith('GET /shuttle-fso/shuttle-tracking?'))

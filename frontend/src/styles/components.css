@@ -2438,20 +2438,6 @@ tbody tr.matrix-category-row:hover {
   color: var(--text-muted);
 }
 
-.password-toggle {
-  top: auto;
-  bottom: 0;
-  height: var(--control-height);
-  background: transparent;
-  color: var(--text-muted);
-  border: 0;
-}
-
-.password-toggle:hover {
-  background: transparent;
-  color: var(--text);
-}
-
 /* ----------------------------------------------------------- responsive */
 @media (max-width: 1100px) {
   .app-brand-text span {

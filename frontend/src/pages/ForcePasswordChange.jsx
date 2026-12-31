@@ -76,9 +76,9 @@ function ForcePasswordChange({ loggedInUser, onComplete, onLogout }) {
 
         <form onSubmit={handleSubmit}>
           <div>
-            <label>Current Password</label>
+            <label htmlFor="current-password">Current Password</label>
             <div className="password-input-wrapper">
-              <input
+              <input id="current-password"
                 type={showPassword ? 'text' : 'password'}
                 value={form.currentPassword}
                 onChange={(event) => setForm({ ...form, currentPassword: event.target.value })}
@@ -88,7 +88,7 @@ function ForcePasswordChange({ loggedInUser, onComplete, onLogout }) {
                 type="button"
                 className="password-toggle"
                 onClick={() => setShowPassword((previous) => !previous)}
-                tabIndex={-1}
+                aria-controls="current-password new-password confirm-password"
                 aria-label={showPassword ? 'Hide passwords' : 'Show passwords'}
               >
                 <Icon name={showPassword ? 'eyeOff' : 'eye'} size={16} />
@@ -96,8 +96,8 @@ function ForcePasswordChange({ loggedInUser, onComplete, onLogout }) {
             </div>
           </div>
           <div>
-            <label>New Password</label>
-            <input
+            <label htmlFor="new-password">New Password</label>
+            <input id="new-password"
               type={showPassword ? 'text' : 'password'}
               value={form.newPassword}
               onChange={(event) => setForm({ ...form, newPassword: event.target.value })}
@@ -122,8 +122,8 @@ function ForcePasswordChange({ loggedInUser, onComplete, onLogout }) {
             ))}
           </ul>
           <div>
-            <label>Confirm New Password</label>
-            <input
+            <label htmlFor="confirm-password">Confirm New Password</label>
+            <input id="confirm-password"
               type={showPassword ? 'text' : 'password'}
               value={form.confirmPassword}
               onChange={(event) => setForm({ ...form, confirmPassword: event.target.value })}
