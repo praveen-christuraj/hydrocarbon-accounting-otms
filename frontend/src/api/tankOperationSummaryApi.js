@@ -73,13 +73,13 @@ const buildQueryString = (filtersOrLocationCode = {}) => {
   return params.toString()
 }
 
-export const getTankOperationSummary = async (filters = {}) => {
+export const getTankOperationSummary = async (filters = {}, signal) => {
   const queryString = buildQueryString(filters)
   const path = queryString
     ? `/tank-operation-summary?${queryString}`
     : '/tank-operation-summary'
 
-  const data = await apiGet(path)
+  const data = await apiGet(path, { signal })
 
   return {
     rows: (data.rows || []).map(convertTankOperationSummaryRowFromApi),

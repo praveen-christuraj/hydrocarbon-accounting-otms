@@ -1200,6 +1200,7 @@ try {
   // Navigate to pages requested on the CLI (default set)
   const pages = process.argv.slice(2).length ? process.argv.slice(2) : ['/locations', '/users', '/role-locations', '/audit-logs', '/operation-transactions', '/operation-transactions/1', '/tracking-module-configuration', '/operation-entry', '/book-stock/dashboard', '/book-stock/daily-entries', '/book-stock/block-summary', '/book-stock/fields', '/book-stock/settings']
   for (const path of pages) {
+    const startCall = apiCalls.length
     const before = errors.length
     const link = qa('a[href]').find((a) => a.getAttribute('href') === path)
     if (link) {
@@ -1804,6 +1805,20 @@ try {
       }
     }
 
+    const pageCalls = apiCalls.slice(startCall)
+    if (path === '/shuttle-tracking') {
+      const reads = pageCalls.filter((call) => call.startsWith('GET /shuttle-fso/shuttle-tracking?'))
+      check('inactive shuttle tab only requests a count', reads.some(
+        (call) => call.includes('tab=CLOSED') && call.includes('count_only=true')
+      ))
+      check('shuttle loads each tab once', reads.length === 2 && ['OPEN', 'CLOSED'].every(
+        (tab) => reads.some((call) => call.includes('tab=' + tab))
+      ), reads.join(' | '))
+    }
+    if (path === '/tank-operation-summary') {
+      const reads = pageCalls.filter((call) => call.startsWith('GET /tank-operation-summary'))
+      check('tank summary gets rows and columns in one request', reads.length === 1 && !reads[0].includes('/columns'), reads.join(' | '))
+    }
     if (path === '/operation-transactions') {
       // Bulk selection + bulk workflow actions: checkboxes per ticket, an
       // action toolbar, and a confirmation dialog that mirrors the server rules
@@ -1876,6 +1891,16 @@ try {
         }
         check('the bulk action dialog closes', !q('.bulk-approval-dialog'))
       }
+      const searchBox = q('.main-content input[name="searchText"]')
+      const beforeSearch = apiCalls.length
+      for (const value of ['TN', 'TNK', 'TNK-2']) {
+        setValue(searchBox, value)
+        await flush(25)
+      }
+      await flush(400)
+      const searches = apiCalls.slice(beforeSearch).filter((call) => call.startsWith('GET /operation-transactions/paged'))
+      check('rapid register typing only sends the final search',
+        searches.length === 1 && searches[0].includes('search=TNK-2'), searches.join(' | '))
     }
 
     if (path === '/operation-transactions/1') {
@@ -1987,6 +2012,16 @@ try {
       click(viewButton)
       await flush(200)
       check('convoy detail opens', Boolean(q('.modal, .modal-dialog, [role="dialog"]')))
+      const convoyReads = () => apiCalls.slice(startCall).filter((call) => call.startsWith('GET /tanker-tracking'))
+      check('tabs and View reuse the loaded convoy list', convoyReads().length === 1)
+      const searchButton = qa('.app-modal-body button').find((button) => text(button) === 'Search')
+      if (searchButton) {
+        click(searchButton)
+        await flush(200)
+      }
+      check('convoy search requests only the selected convoy',
+        convoyReads().length === 2 && convoyReads()[1].includes('convoy_number=CNV-2026-001'),
+        convoyReads().join(' | '))
       const convoyDetail = q('.app-modal-body')
       check(
         'convoy detail keeps each tanker compact',

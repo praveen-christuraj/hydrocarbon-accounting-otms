@@ -56,6 +56,7 @@ from app.services.transaction_helpers import (
     parse_date_filter,
 )
 from app.services.tracking_helpers import (
+    iter_tracking_payloads,
     get_shuttle_voyage_by_key,
     ensure_shuttle_voyage_not_closed,
     get_or_create_shuttle_voyage_v1 as get_or_create_shuttle_voyage,
@@ -414,6 +415,7 @@ def get_shuttle_tracking(
     page: int = 1,
     page_size: int = 20,
     include_tickets: bool = False,
+    count_only: bool = False,
     group_key: str | None = None,
     current_user: User = Depends(get_current_user_from_token),
     db: Session = Depends(get_db),
@@ -528,6 +530,12 @@ def get_shuttle_tracking(
             group_q = group_q.filter(voyage_status_expr != "CLOSED")
 
     total_groups = group_q.count()
+    if count_only:
+        # An inactive tab badge needs no payloads, totals or pending tickets.
+        return {
+            "rows": [], "total_groups": total_groups, "page": page,
+            "page_size": page_size, "has_more": total_groups > offset_val + page_size,
+        }
 
     group_rows = (
         group_q.order_by(func.max(OperationTransaction.operation_date).desc(), key_loc.asc())
@@ -580,8 +588,8 @@ def get_shuttle_tracking(
     )
 
     grouped = {}
-    for tx in txs:
-        payload = get_shuttle_payload_for_transaction(db, tx.id) or {}
+    for tx, raw in iter_tracking_payloads(db, txs, "shuttle_payload"):
+        payload = raw if isinstance(raw, dict) else {}
         meta = (payload.get("meta") or {}) if isinstance(payload, dict) else {}
         net = ((payload.get("calculated") or {}).get("net") or {}) if isinstance(payload, dict) else {}
         inputs = (payload.get("inputs") or {}) if isinstance(payload, dict) else {}
@@ -607,10 +615,9 @@ def get_shuttle_tracking(
         remarks = inputs.get("remarks")
 
         key = f"{tx.origin_location_code}|{tx.convoy_number}|{tx.primary_asset_code}"
-        asset = get_asset_by_code(tx.primary_asset_code, db)
-        loc = get_location_by_code(tx.origin_location_code, db)
-
         if key not in grouped:
+            asset = get_asset_by_code(tx.primary_asset_code, db)
+            loc = get_location_by_code(tx.origin_location_code, db)
             voyage = get_shuttle_voyage_by_key(
                 db,
                 tx.origin_location_code,
@@ -639,15 +646,21 @@ def get_shuttle_tracking(
         for field, value in shuttle_movement_totals(meta, net_stock, net_water).items():
             grouped[key][field] = grouped[key].get(field, 0.0) + value
 
+        grouped[key]["total_tov_bbl"] += tov
+        grouped[key]["total_free_water_bbl"] += fw
+        grouped[key]["total_nsv_bbl"] += nsv
+
+        if not include_tickets:
+            continue
         grouped[key]["tickets"].append({
             "transaction_id": tx.id,
             "ticket_number": get_transaction_ticket_number(tx),
             "operation_number": tx.operation_number,
             "location_code": tx.origin_location_code,
-            "location_name": loc.location_name if loc else "",
+            "location_name": grouped[key]["location_name"],
             "shuttle_number": tx.convoy_number or "",
             "shuttle_asset_code": tx.primary_asset_code,
-            "shuttle_asset_name": asset.asset_name if asset else "",
+            "shuttle_asset_name": grouped[key]["shuttle_asset_name"],
             "product_name": tx.product_name,
             "operation_date": (
                 get_payload_operation_date(payload, "shuttle_payload")
@@ -674,10 +687,6 @@ def get_shuttle_tracking(
             "created_at": tx.created_at,
             "updated_at": tx.updated_at,
         })
-
-        grouped[key]["total_tov_bbl"] += tov
-        grouped[key]["total_free_water_bbl"] += fw
-        grouped[key]["total_nsv_bbl"] += nsv
 
     rows = []
     for (loc_code, sh_num, asset_code) in keys:
@@ -731,10 +740,6 @@ def get_shuttle_tracking(
                 "operation_code": meta.get("vessel_operation_code") or "",
                 "operation_label": meta.get("vessel_operation_label") or "",
             })
-
-    if not include_tickets:
-        for row in rows:
-            row["tickets"] = []
 
     return {
         "rows": rows,
@@ -1073,6 +1078,21 @@ def get_fso_tracking(
 
     keys = [(r.location_code, r.shuttle_number, r.fso_asset_code) for r in group_rows]
 
+    # Both list and detail can contain many voyages for the same vessel.
+    locations = {}
+    vessels = {}
+
+    def voyage_masters(row):
+        if row.location_code not in locations:
+            locations[row.location_code] = db.query(Location).filter(
+                Location.location_code.ilike(row.location_code)
+            ).first()
+        if row.fso_asset_code not in vessels:
+            vessels[row.fso_asset_code] = db.query(Asset).filter(
+                Asset.asset_code.ilike(row.fso_asset_code)
+            ).first()
+        return locations[row.location_code], vessels[row.fso_asset_code]
+
     if not include_tickets:
         key_filters = []
         for (loc_code, sh_num, fso_code) in keys:
@@ -1153,8 +1173,7 @@ def get_fso_tracking(
             list({(loc_code, sh_num) for (loc_code, sh_num, _) in keys})
         )
         for r in group_rows:
-            loc = db.query(Location).filter(Location.location_code.ilike(r.location_code)).first()
-            fso_asset = db.query(Asset).filter(Asset.asset_code.ilike(r.fso_asset_code)).first()
+            loc, fso_asset = voyage_masters(r)
             voyage = get_fso_voyage_by_key(db, r.location_code, r.shuttle_number, r.fso_asset_code)
 
             k = f"{r.location_code}|{r.shuttle_number}|{r.fso_asset_code}"
@@ -1227,8 +1246,7 @@ def get_fso_tracking(
     groups = {}
     for r in group_rows:
         k = f"{r.location_code}|{r.shuttle_number}|{r.fso_asset_code}"
-        loc = db.query(Location).filter(Location.location_code.ilike(r.location_code)).first()
-        fso_asset = db.query(Asset).filter(Asset.asset_code.ilike(r.fso_asset_code)).first()
+        loc, fso_asset = voyage_masters(r)
         voyage = get_fso_voyage_by_key(db, r.location_code, r.shuttle_number, r.fso_asset_code)
 
         groups[k] = {
@@ -1264,8 +1282,8 @@ def get_fso_tracking(
     def _norm_op(v):
         return str(v or "").strip().lower()
 
-    for tx in tx_rows:
-        payload = get_fso_payload_for_transaction(db, tx.id) or {}
+    for tx, raw in iter_tracking_payloads(db, tx_rows, "fso_payload"):
+        payload = raw if isinstance(raw, dict) else {}
         meta = payload.get("meta") or {}
         calcs = payload.get("calculated") or {}
         net_calc = (calcs.get("net") or {}) if isinstance(calcs, dict) else {}

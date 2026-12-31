@@ -243,3 +243,78 @@ def test_out_turn_summary_explicit_range_loads_older(client, db):
     assert data["default_window_applied"] is False
     assert [row["operation_number"] for row in data["rows"]] == ["OP-BASE"]
     assert data["rows"][0]["previous_nsv"] == 0
+
+
+def test_summary_page_only_expands_requested_rows_and_preserves_history(client, db, monkeypatch):
+    from unittest.mock import Mock
+    from app.routers import tank_operation_summary, out_turn_summary
+
+    headers = _auth_headers(client, db, "View Tank Operation Summary", "View Out-Turn Summary")
+    template = _seed_template(db)
+    empty = client.get("/out-turn-summary", headers=headers)
+    assert empty.status_code == 200, empty.text
+    assert empty.json()["total_rows"] == 0
+    assert empty.json()["rows"] == []
+    for day in (3, 1, 2):
+        _seed_gauging(db, template, f"OP-{day}", date(2026, 8, day), nsv=100 * day)
+    db.commit()
+
+    for path, module, builder in (
+        ("tank-operation-summary", tank_operation_summary, "build_tank_operation_summary_row"),
+        ("out-turn-summary", out_turn_summary, "_build_row"),
+    ):
+        spy = Mock(wraps=getattr(module, builder))
+        monkeypatch.setattr(module, builder, spy)
+        response = client.get(f"/{path}?page=2&page_size=1", headers=headers)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["total_rows"] == 3
+        assert data["has_more"] is True
+        assert [row["operation_number"] for row in data["rows"]] == ["OP-2"]
+        assert spy.call_count == 1
+        if path == "out-turn-summary":
+            assert data["rows"][0]["previous_nsv"] == 100
+
+
+def test_register_status_filter_preserves_tab_totals(client, db):
+    headers = _auth_headers(client, db, "View Operation Transaction")
+    template = _seed_template(db)
+    for number in ("MATCH-1", "MATCH-2", "OTHER"):
+        tx = _seed_gauging(db, template, number, date(2026, 8, 12))
+        if number == "MATCH-2":
+            tx.status = "Draft"
+    db.commit()
+    response = client.get("/operation-transactions/paged?status=Approved&search=MATCH", headers=headers)
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["total_rows"] == 1
+    assert [row["operation_number"] for row in data["rows"]] == ["MATCH-1"]
+    assert {item["status"]: item["count"] for item in data["status_counts"]} == {
+        "Approved": 1, "Draft": 1,
+    }
+
+
+def test_tracking_payload_batch_preserves_order_and_missing_tickets(db):
+    from sqlalchemy import event
+    from app.services.tracking_helpers import iter_tracking_payloads
+
+    template = _seed_template(db)
+    tickets = [_seed_gauging(db, template, f"OP-{i}", date(2026, 8, 12)) for i in range(4)]
+    for tx in tickets[1:]:
+        db.add(OperationTransactionValue(
+            transaction_id=tx.id, field_code="tanker_payload", field_name="Tanker",
+            data_type="JSON", input_mode="System", field_value={"id": tx.id},
+        ))
+    db.flush()
+    statements = []
+
+    def record(*args):
+        statements.append(args[2])
+
+    event.listen(db.bind, "before_cursor_execute", record)
+    try:
+        pairs = list(iter_tracking_payloads(db, tickets[::-1], "tanker_payload"))
+    finally:
+        event.remove(db.bind, "before_cursor_execute", record)
+    assert len(statements) == 1
+    assert pairs == [(tx, {"id": tx.id}) for tx in tickets[:0:-1]] + [(tickets[0], None)]

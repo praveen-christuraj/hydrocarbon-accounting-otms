@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.utils.errors import commit_or_409, flush_or_409
 from app.database import get_db
+from app.services.tracking_helpers import iter_tracking_payloads
 from app.services.tracking_links import get_receiver_links_for_convoy
 from app.models import (
     Asset,
@@ -151,25 +152,32 @@ def get_tanker_payload_for_transaction(
 # ---------------------------------------------------------------------------
 
 
+class _TicketLookups:
+    """Reuse master data only within one scoped tracking/report request."""
+
+    def __init__(self, db):
+        self.db = db
+        self.values = {}
+
+    def get(self, loader, code):
+        key = (loader, code)
+        if key not in self.values:
+            self.values[key] = loader(code, self.db)
+        return self.values[key]
+
+
 def build_tanker_transaction_report_row(
     transaction: OperationTransaction,
     tanker_payload: dict,
     db: Session,
+    lookups=None,
 ):
-    operation_type = get_operation_type_by_code(
-        transaction.operation_type_code,
-        db,
-    )
+    lookups = lookups or _TicketLookups(db)
+    operation_type = lookups.get(get_operation_type_by_code, transaction.operation_type_code)
 
-    location = get_location_by_code(
-        transaction.origin_location_code,
-        db,
-    )
+    location = lookups.get(get_location_by_code, transaction.origin_location_code)
 
-    asset = get_asset_by_code(
-        transaction.primary_asset_code,
-        db,
-    )
+    asset = lookups.get(get_asset_by_code, transaction.primary_asset_code)
 
     inputs = tanker_payload.get("inputs") or {}
     calculated = tanker_payload.get("calculated") or {}
@@ -365,10 +373,11 @@ def get_filtered_tanker_transaction_report_rows(
 
     rows = []
 
-    for transaction in transactions:
-        if current_user is not None:
-            ensure_tanker_transaction_location_scope(transaction, current_user, db)
-        tanker_payload = get_tanker_payload_for_transaction(db, transaction.id)
+    # The query above already applies the four-party location scope before
+    # collecting IDs. Do not reload role assignments for each ticket.
+    lookups = _TicketLookups(db)
+    for transaction, raw in iter_tracking_payloads(db, transactions, "tanker_payload"):
+        tanker_payload = parse_json_field_value(raw)
 
         if not tanker_payload:
             continue
@@ -376,6 +385,7 @@ def get_filtered_tanker_transaction_report_rows(
         row = build_tanker_transaction_report_row(
             transaction=transaction,
             tanker_payload=tanker_payload,
+            lookups=lookups,
             db=db,
         )
 
@@ -528,36 +538,29 @@ def build_tanker_tracking_ticket(
     transaction: OperationTransaction,
     tanker_payload: dict,
     db: Session,
+    lookups=None,
 ):
-    operation_type = get_operation_type_by_code(
-        transaction.operation_type_code,
-        db,
-    )
+    lookups = lookups or _TicketLookups(db)
+    operation_type = lookups.get(get_operation_type_by_code, transaction.operation_type_code)
 
-    primary_asset = get_asset_by_code(
-        transaction.primary_asset_code,
-        db,
-    )
+    primary_asset = lookups.get(get_asset_by_code, transaction.primary_asset_code)
 
-    origin_location = get_location_by_code(
-        transaction.origin_location_code,
-        db,
-    )
+    origin_location = lookups.get(get_location_by_code, transaction.origin_location_code)
 
     destination_location = (
-        get_location_by_code(transaction.destination_location_code, db)
+        lookups.get(get_location_by_code, transaction.destination_location_code)
         if transaction.destination_location_code
         else None
     )
 
     sender_location = (
-        get_location_by_code(transaction.sender_location_code, db)
+        lookups.get(get_location_by_code, transaction.sender_location_code)
         if transaction.sender_location_code
         else None
     )
 
     receiver_location = (
-        get_location_by_code(transaction.receiver_location_code, db)
+        lookups.get(get_location_by_code, transaction.receiver_location_code)
         if transaction.receiver_location_code
         else None
     )
@@ -993,7 +996,16 @@ def build_tanker_tracking_groups(tickets: list[dict], db: Session):
 
         grouped[group_key]["tickets"].append(ticket)
 
-    current_tracking_db = db
+    links_by_convoy = {}
+    acknowledgements = {}
+    ticket_ids = [ticket["transaction_id"] for ticket in tickets if ticket.get("transaction_id")]
+    for start in range(0, len(ticket_ids), 500):
+        active = db.query(TankerReceiptAcknowledgement).filter(
+            TankerReceiptAcknowledgement.sender_transaction_id.in_(ticket_ids[start:start + 500]),
+            TankerReceiptAcknowledgement.status.in_(["Acknowledged", "Closed"]),
+        ).order_by(TankerReceiptAcknowledgement.id)
+        for ack in active:
+            acknowledgements.setdefault(ack.sender_transaction_id, ack)
 
     tracking_rows = []
 
@@ -1106,13 +1118,9 @@ def build_tanker_tracking_groups(tickets: list[dict], db: Session):
             latest_receiver_ticket,
         )
 
-        acknowledgement = None
-
-        if sender_ticket:
-            acknowledgement = get_tanker_acknowledgement_by_sender(
-                db=current_tracking_db,
-                sender_transaction_id=sender_ticket.get("transaction_id"),
-            )
+        acknowledgement = (
+            acknowledgements.get(sender_ticket.get("transaction_id")) if sender_ticket else None
+        )
 
         tracking_status = get_tanker_tracking_group_status(
             sender_ticket,
@@ -1124,9 +1132,10 @@ def build_tanker_tracking_groups(tickets: list[dict], db: Session):
 
         linked_receiver = None
         if sender_ticket:
-            linked_receiver = get_receiver_links_for_convoy(
-                current_tracking_db, group["convoy_number"]
-            ).get(sender_ticket.get("transaction_id"))
+            convoy = group["convoy_number"]
+            if convoy not in links_by_convoy:
+                links_by_convoy[convoy] = get_receiver_links_for_convoy(db, convoy)
+            linked_receiver = links_by_convoy[convoy].get(sender_ticket.get("transaction_id"))
 
         tracking_rows.append(
             {
@@ -1289,15 +1298,17 @@ def get_tanker_tracking_rows(
     cleaned_tanker_asset_code = clean_optional_text(tanker_asset_code)
     cleaned_search = clean_optional_text(search)
 
-    for transaction in transactions:
-        if current_user is not None:
-            ensure_tanker_transaction_location_scope(transaction, current_user, db)
-        tanker_payload = get_tanker_payload_for_transaction(db, transaction.id)
+    # The query above already applies the four-party location scope before
+    # collecting IDs. Do not reload role assignments for each ticket.
+    lookups = _TicketLookups(db)
+    for transaction, raw in iter_tracking_payloads(db, transactions, "tanker_payload"):
+        tanker_payload = parse_json_field_value(raw)
         payload_missing = not tanker_payload
 
         ticket = build_tanker_tracking_ticket(
             transaction=transaction,
             tanker_payload=tanker_payload or {},
+            lookups=lookups,
             db=db,
         )
 

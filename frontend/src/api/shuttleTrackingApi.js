@@ -68,8 +68,8 @@ const convertGroupFromApi = (g) => ({
   tickets: (g.tickets || []).map(convertTicketFromApi).filter(Boolean),
 })
 
-export const getShuttleTracking = async (filters = {}) => {
-  const data = await apiGet(`/shuttle-fso/shuttle-tracking${buildQueryString(filters)}`)
+export const getShuttleTracking = async (filters = {}, signal) => {
+  const data = await apiGet(`/shuttle-fso/shuttle-tracking${buildQueryString(filters)}`, { signal })
   return {
     rows: (data.rows || []).map(convertGroupFromApi),
     totalGroups: Number(data.total_groups || 0),

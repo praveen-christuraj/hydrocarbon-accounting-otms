@@ -176,8 +176,8 @@ const convertGroupFromApi = (group) => ({
   warningMessages: group.warning_messages || [],
 })
 
-export const getTankerTracking = async (filters = {}) => {
-  const data = await apiGet(`/tanker-tracking${buildQueryString(filters)}`)
+export const getTankerTracking = async (filters = {}, signal) => {
+  const data = await apiGet(`/tanker-tracking${buildQueryString(filters)}`, { signal })
 
   return {
     rows: (data.rows || []).map(convertGroupFromApi),

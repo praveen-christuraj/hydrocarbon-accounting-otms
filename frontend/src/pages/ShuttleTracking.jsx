@@ -1,3 +1,4 @@
+import useLatestRead from '../hooks/useLatestRead'
 import { logUiAction } from '../utils/actionLogger'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -30,6 +31,25 @@ const defaultFilters = {
 
 const normalizeCode = (value) => String(value || '').trim().toUpperCase()
 
+function sortTickets(selectedGroup) {
+  if (!selectedGroup) return []
+  const rows = [...(selectedGroup.tickets || [])]
+
+  rows.sort((a, b) => {
+    const da = String(a.operationDate || '')
+    const db = String(b.operationDate || '')
+    if (da !== db) return da.localeCompare(db)
+
+    const ta = String(a.eventTime || '')
+    const tb = String(b.eventTime || '')
+    if (ta !== tb) return ta.localeCompare(tb)
+
+    return Number(a.transactionId || 0) - Number(b.transactionId || 0)
+  })
+
+  return rows
+}
+
 function ShuttleTracking({
   locations = [],
   assets = [],
@@ -56,7 +76,6 @@ function ShuttleTracking({
   // action area (owner rule 8) - never at the bottom of the page.
   const feedback = useActionFeedback()
   const { notifySuccess, notifyError, clearSuccess, clearError } = feedback
-  const [validationErrors, setValidationErrors] = useState({})
   const [promptModal, setPromptModal] = useState(null) // { action: 'close'|'reopen', message, value }
 
   const [selectedGroupKey, setSelectedGroupKey] = useState('')
@@ -124,31 +143,15 @@ function ShuttleTracking({
   // rows returned for the current page are shown as-is.
   const pagedVoyageRows = filteredVoyageRows
 
-  useEffect(() => {
+  const changeVoyageTab = (tab) => {
     setVoyagePage(1)
-  }, [activeVoyageTab, voyageSearch])
+    setActiveVoyageTab(tab)
+  }
 
   // ----------------------------
   // Timeline sorting + large-data UX
   // ----------------------------
-  const sortedSelectedTickets = useMemo(() => {
-    if (!selectedGroup) return []
-    const rows = [...(selectedGroup.tickets || [])]
-
-    rows.sort((a, b) => {
-      const da = String(a.operationDate || '')
-      const db = String(b.operationDate || '')
-      if (da !== db) return da.localeCompare(db)
-
-      const ta = String(a.eventTime || '')
-      const tb = String(b.eventTime || '')
-      if (ta !== tb) return ta.localeCompare(tb)
-
-      return Number(a.transactionId || 0) - Number(b.transactionId || 0)
-    })
-
-    return rows
-  }, [selectedGroup])
+  const sortedSelectedTickets = useMemo(() => sortTickets(selectedGroup), [selectedGroup])
 
   const [timelineSearch, setTimelineSearch] = useState('')
   const [timelineOpCode, setTimelineOpCode] = useState('')
@@ -229,10 +232,6 @@ function ShuttleTracking({
     setExpandedTicketIds(new Set(allIds))
   }
 
-  useEffect(() => {
-    setTimelinePage(1)
-  }, [timelineSearch, timelineOpCode, selectedGroupKey])
-
   // ----------------------------
   // Create form (Tracking actions)
   // ----------------------------
@@ -258,18 +257,15 @@ function ShuttleTracking({
   const [selectedStageLabel, setSelectedStageLabel] = useState('')
 
   // Auto lock key fields + opening from last closing when selecting a voyage
-  useEffect(() => {
-    if (!selectedGroup) return
-
-    const last = sortedSelectedTickets.length
-      ? sortedSelectedTickets[sortedSelectedTickets.length - 1]
-      : null
+  const prepareVoyageForm = (group) => {
+    if (!group) return
+    const last = sortTickets(group).at(-1)
 
     setCreateForm((c) => ({
       ...c,
-      originLocationCode: selectedGroup.locationCode || '',
-      primaryAssetCode: selectedGroup.shuttleAssetCode || '',
-      convoyNumber: selectedGroup.shuttleNumber || '',
+      originLocationCode: group.locationCode || '',
+      primaryAssetCode: group.shuttleAssetCode || '',
+      convoyNumber: group.shuttleNumber || '',
 
       operationDate: c.operationDate || (last?.operationDate || ''),
 
@@ -292,8 +288,7 @@ function ShuttleTracking({
     }))
     setShowCreatePanel(false)
     setSelectedStageLabel('')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedGroupKey])
+  }
 
   const liveNet = useMemo(() => {
     const openingStock = Number(createForm.openingStockBbl || 0)
@@ -345,7 +340,7 @@ function ShuttleTracking({
     }
 
     loadOps()
-  }, [createForm.originLocationCode, createForm.primaryAssetCode, assets])
+  }, [createForm.originLocationCode, createForm.primaryAssetCode, assets, notifyError])
 
   // Quick stage buttons (soft-coded)
   const stageOps = useMemo(() => {
@@ -461,7 +456,9 @@ function ShuttleTracking({
   // ----------------------------
   // API load
   // ----------------------------
+  const { beginRead, cancelRead } = useLatestRead()
   const loadTracking = async () => {
+    const signal = beginRead()
     try {
       setLoading(true)
 
@@ -473,7 +470,8 @@ function ShuttleTracking({
         page: voyagePage,
         page_size: pageSize,
         include_tickets: false,
-      })
+      }, signal)
+      if (signal.aborted) return
 
       setReport({ rows: data.rows, totalGroups: data.totalGroups })
 
@@ -484,16 +482,18 @@ function ShuttleTracking({
         setOpenVoyageCount(data.totalGroups)
       }
 
-      // 3) fetch other-tab count (super light: page_size=1)
+      // 3) fetch only the inactive tab count (page_size also bounds older APIs)
       const otherTab = String(activeVoyageTab).toUpperCase() === 'CLOSED' ? 'OPEN' : 'CLOSED'
       const other = await getShuttleTracking({
         ...filters,
         tab: otherTab,
+        count_only: true,
         search: voyageSearch,
         page: 1,
         page_size: 1,
         include_tickets: false,
-      })
+      }, signal)
+      if (signal.aborted) return
 
       if (otherTab === 'CLOSED') setClosedVoyageCount(other.totalGroups)
       else setOpenVoyageCount(other.totalGroups)
@@ -504,21 +504,24 @@ function ShuttleTracking({
         setSelectedGroupKey(still ? still.groupKey : '')
       }
     } catch (e) {
+      if (signal.aborted) return
       notifyError(e.message || 'Unable to load Shuttle Tracking')
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
   }
 
+  const lastSearch = useRef(voyageSearch)
   useEffect(() => {
-    loadTracking()
+    const typing = lastSearch.current !== voyageSearch
+    lastSearch.current = voyageSearch
+    const timer = setTimeout(loadTracking, typing ? 300 : 0)
+    return () => {
+      clearTimeout(timer)
+      cancelRead()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  useEffect(() => {
-    loadTracking()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeVoyageTab, voyageSearch, voyagePage, pageSize])
+  }, [activeVoyageTab, voyageSearch, voyagePage, pageSize, cancelRead])
 
   const onFilterChange = (e) => {
     const { name, value } = e.target
@@ -738,10 +741,9 @@ function ShuttleTracking({
     if (!createForm.operationDate) valErrors.operationDate = 'Operation Date is required'
     if (!createForm.vesselOperationCode) valErrors.vesselOperationCode = 'Tracking Operation is required'
     if (Object.keys(valErrors).length) {
-      setValidationErrors(valErrors)
+      notifyError(Object.values(valErrors).join(' · '))
       return
     }
-    setValidationErrors({})
 
     const template = shuttleTemplates.find(
       (t) => String(t.id) === String(createForm.operationTemplateId)
@@ -854,9 +856,11 @@ function ShuttleTracking({
   // Toggle expand/minimize voyage
   const toggleVoyage = async (key) => {
     const nextKey = selectedGroupKey === key ? '' : key
+    setTimelinePage(1)
     setSelectedGroupKey(nextKey)
 
     if (nextKey) {
+      prepareVoyageForm(report.rows.find((row) => row.groupKey === nextKey))
       try {
         setLoading(true)
         const resp = await getShuttleTracking({
@@ -1118,7 +1122,7 @@ function ShuttleTracking({
               <button
                 type="button"
                 className={activeVoyageTab === 'OPEN' ? 'active-tab-btn' : ''}
-                onClick={() => setActiveVoyageTab('OPEN')}
+                onClick={() => changeVoyageTab('OPEN')}
               >
                 Open Voyages ({openVoyageCount})
               </button>
@@ -1126,7 +1130,7 @@ function ShuttleTracking({
               <button
                 type="button"
                 className={activeVoyageTab === 'CLOSED' ? 'active-tab-btn' : ''}
-                onClick={() => setActiveVoyageTab('CLOSED')}
+                onClick={() => changeVoyageTab('CLOSED')}
               >
                 Closed Voyages ({closedVoyageCount})
               </button>
@@ -1134,7 +1138,10 @@ function ShuttleTracking({
               <div style={{ flex: 1, minWidth: 260 }}>
                 <input
                   value={voyageSearch}
-                  onChange={(e) => setVoyageSearch(e.target.value)}
+                  onChange={(e) => {
+                    setVoyagePage(1)
+                    setVoyageSearch(e.target.value)
+                  }}
                   placeholder="Live search: location / asset / shuttle number…"
                 />
               </div>
@@ -1357,14 +1364,20 @@ function ShuttleTracking({
                   <div className="compact-toolbar-left">
                     <input
                       value={timelineSearch}
-                      onChange={(e) => setTimelineSearch(e.target.value)}
+                      onChange={(e) => {
+                        setTimelinePage(1)
+                        setTimelineSearch(e.target.value)
+                      }}
                       placeholder="Search timeline..."
                       style={{ minWidth: 260 }}
                     />
 
                     <select
                       value={timelineOpCode}
-                      onChange={(e) => setTimelineOpCode(e.target.value)}
+                      onChange={(e) => {
+                        setTimelinePage(1)
+                        setTimelineOpCode(e.target.value)
+                      }}
                       style={{ minWidth: 260 }}
                     >
                       <option value="">All Operations</option>

@@ -94,6 +94,39 @@ def get_tank_gauging_payload_map(
     return payload_map
 
 
+def load_gauging_snapshots(query):
+    """Read report fields and payloads together, retaining the caller's scope.
+
+    Avoid a second unbounded IN query and hydrating full ORM models. Legacy
+    tickets with repeated values still contribute one snapshot per ticket.
+    """
+    tx = OperationTransaction
+    value = OperationTransactionValue
+    snapshots = (
+        query.with_entities(
+            tx.id, tx.operation_ticket_number, tx.operation_number, tx.operation_date,
+            tx.operation_start_datetime, tx.origin_location_code, tx.primary_asset_code,
+            tx.product_name, tx.status, tx.created_by, tx.created_at, value.field_value,
+        )
+        .join(value, and_(
+            value.transaction_id == tx.id,
+            value.field_code == "tank_gauging_payload",
+            value.field_value.isnot(None),
+        ))
+        .order_by(tx.id, value.id)
+        .yield_per(500)
+    )
+    transactions = []
+    payloads = {}
+    for row in snapshots:
+        payload = coerce_payload_dict(row.field_value)
+        if payload:
+            if row.id not in payloads:
+                transactions.append(row)
+            payloads[row.id] = payload
+    return transactions, payloads
+
+
 def extract_tank_gauging_columns(payload: dict):
     payload_dict = coerce_payload_dict(payload)
     if not payload_dict:
@@ -315,24 +348,13 @@ def get_filtered_tank_operation_summary_rows(
     date_from_value = explicit_date_from
     date_to_value = parse_date_filter(date_to, "Date To")
 
-    payload_query = query.join(
-        OperationTransactionValue,
-        and_(
-            OperationTransactionValue.transaction_id == OperationTransaction.id,
-            OperationTransactionValue.field_code == "tank_gauging_payload",
-            OperationTransactionValue.field_value.isnot(None),
-        ),
-    )
-
-    transactions = payload_query.order_by(OperationTransaction.id.asc()).all()
+    transactions, payload_map = load_gauging_snapshots(query)
 
     all_columns = get_all_possible_columns(
         db,
         cleaned_location_code,
         current_user=current_user,
     )
-
-    payload_map = get_tank_gauging_payload_map(db, [tx.id for tx in transactions])
 
     def _key(code):
         return str(code or "").strip().lower()
@@ -377,32 +399,14 @@ def get_filtered_tank_operation_summary_rows(
             date_from_value = window_start
             default_window_applied = True
 
-    sortable_results = []
-    for tx, payload, resolved, effective_accounting_date, operation_datetime in resolved_items:
-        if date_from_value is not None and (effective_accounting_date or date.min) < date_from_value:
-            continue
-
-        row = build_tank_operation_summary_row(
-            tx,
-            payload,
-            db,
-            all_columns,
-            location=locations_by_code.get(_key(tx.origin_location_code)),
-            asset=assets_by_code.get(_key(tx.primary_asset_code)),
-            resolved=resolved,
-        )
-        sortable_results.append(
-            (
-                effective_accounting_date or date.min,
-                operation_datetime or datetime.min,
-                tx.id,
-                row,
-            )
-        )
-
-    sortable_results.sort(key=lambda item: (item[0], item[1], item[2]))
-
-    total_rows = len(sortable_results)
+    # Accounting dates come from payloads. Resolve and sort before paging,
+    # but expand dynamic columns only for rows on the requested page.
+    if date_from_value is not None:
+        resolved_items = [
+            item for item in resolved_items if (item[3] or date.min) >= date_from_value
+        ]
+    resolved_items.sort(key=lambda item: (item[3] or date.min, item[4] or datetime.min, item[0].id))
+    total_rows = len(resolved_items)
 
     safe_page = clamp_page(page) if page is not None else 1
     safe_page_size = clamp_limit(
@@ -412,12 +416,20 @@ def get_filtered_tank_operation_summary_rows(
     if unbounded:
         safe_page = 1
         safe_page_size = total_rows
-        page_items = sortable_results
+        page_items = resolved_items
     else:
         start = (safe_page - 1) * safe_page_size
-        page_items = sortable_results[start : start + safe_page_size]
+        page_items = resolved_items[start : start + safe_page_size]
 
-    results = [item[3] for item in page_items]
+    results = [
+        build_tank_operation_summary_row(
+            tx, payload, db, all_columns,
+            location=locations_by_code.get(_key(tx.origin_location_code)),
+            asset=assets_by_code.get(_key(tx.primary_asset_code)),
+            resolved=resolved,
+        )
+        for tx, payload, resolved, _, _ in page_items
+    ]
 
     meta = {
         "total_rows": total_rows,

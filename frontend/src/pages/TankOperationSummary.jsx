@@ -1,8 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
-import {
-  getTankOperationSummary,
-  getTankOperationSummaryColumns,
-} from '../api/tankOperationSummaryApi'
+import useLatestRead from '../hooks/useLatestRead'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { getTankOperationSummary } from '../api/tankOperationSummaryApi'
 import { useCompanyPrintProfile } from '../hooks/useCompanyPrintProfile'
 import { usePrintDialog } from '../components/print/printProfileContext'
 import { logUiAction } from '../utils/actionLogger'
@@ -20,17 +18,17 @@ import {
   formatGaugingTime,
 } from '../utils/format'
 
+const emptyFilters = {
+  locationCode: '',
+  tankAssetCode: '',
+  productName: '',
+  dateFrom: '',
+  dateTo: '',
+}
+
 function TankOperationSummary({ locations, assets, loggedInUser }) {
   const profile = useCompanyPrintProfile()
   const { requestPrint } = usePrintDialog()
-
-  const emptyFilters = {
-    locationCode: '',
-    tankAssetCode: '',
-    productName: '',
-    dateFrom: '',
-    dateTo: '',
-  }
 
   const [filters, setFilters] = useState(emptyFilters)
   const [rows, setRows] = useState([])
@@ -42,7 +40,7 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
   // Action feedback: little pop-up (toast) + inline message near the
   // action area (owner rule 8) - never at the bottom of the page.
   const feedback = useActionFeedback()
-  const { notifySuccess, notifyError, clearSuccess, clearError } = feedback
+  const { notifyError, clearSuccess, clearError } = feedback
 
   const isAdminBootstrap =
     loggedInUser?.isAdmin === true ||
@@ -107,29 +105,30 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
     scopedLocationCodeSet,
   ])
 
-  const loadReport = async (activeFilters = filters) => {
+  const { beginRead } = useLatestRead()
+  const loadReport = useCallback(async (activeFilters) => {
+    const signal = beginRead()
     try {
       setLoading(true)
 
-      const [reportData, reportColumns] = await Promise.all([
-        getTankOperationSummary(activeFilters),
-        getTankOperationSummaryColumns(activeFilters.locationCode),
-      ])
-
+      const reportData = await getTankOperationSummary(activeFilters, signal)
+      if (signal.aborted) return
       setRows(reportData.rows || [])
-      setColumns(reportData.columns || reportColumns)
+      setColumns(reportData.columns)
       setReportMeta(reportData)
       setCurrentPage(1)
     } catch (error) {
+      if (signal.aborted) return
       notifyError(error.message)
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
-  }
+  }, [beginRead, notifyError])
 
   useEffect(() => {
-    loadReport(emptyFilters)
-  }, [])
+    const timer = setTimeout(() => loadReport(emptyFilters), 0)
+    return () => clearTimeout(timer)
+  }, [loadReport])
 
   const formatDateTime = (value) => {
     return formatSafeDateTime(value, '-')

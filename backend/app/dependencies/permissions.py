@@ -869,7 +869,11 @@ def user_is_party_to_location_codes(user: User, db: Session, location_codes) -> 
     - Records with no populated location at all stay visible (legacy rows).
     - Otherwise at least one party location must be inside the assigned scope.
     """
-    allowed_codes = get_user_location_codes(user, db)
+    return party_locations_in_scope(get_user_location_codes(user, db), location_codes)
+
+
+def party_locations_in_scope(allowed_codes: set[str] | None, location_codes) -> bool:
+    """Apply the same party rule to a scope already resolved for this request."""
     if allowed_codes is None:
         return True
     codes = [

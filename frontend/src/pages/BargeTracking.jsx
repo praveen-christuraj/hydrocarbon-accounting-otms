@@ -222,25 +222,23 @@ function BargeTracking({ loggedInUser, assets = [], locations = [] }) {
 
   // Load the list whenever the active tab changes. Stale responses are ignored.
   useEffect(() => {
-    let active = true
-    getBargeVoyages(voyageTab)
+    const controller = new AbortController()
+    getBargeVoyages(voyageTab, controller.signal)
       .then((data) => {
-        if (!active) return
+        if (controller.signal.aborted) return
         setVoyages(data.rows)
         setVoyageCounts({ open: data.openCount, closed: data.closedCount })
         setVoyageError('')
       })
       .catch((e) => {
-        if (!active) return
+        if (controller.signal.aborted) return
         setVoyages([])
         setVoyageError(e.message || 'Unable to load barge voyages')
       })
       .finally(() => {
-        if (active) setVoyagesLoading(false)
+        if (!controller.signal.aborted) setVoyagesLoading(false)
       })
-    return () => {
-      active = false
-    }
+    return () => controller.abort()
   }, [voyageTab])
 
   const switchVoyageTab = (tab) => {

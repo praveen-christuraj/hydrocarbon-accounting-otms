@@ -1,7 +1,7 @@
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from pydantic import BaseModel
 
@@ -30,7 +30,7 @@ from app.dependencies.permissions import (
     get_user_location_codes,
     require_user_permission,
     require_any_user_permission,
-    user_is_party_to_location_codes,
+    party_locations_in_scope,
 )
 from app.services.audit_service import create_audit_log
 from app.services.operation_datetime import (
@@ -113,19 +113,6 @@ def ensure_barge_movement_location_scope(
         party_location_codes,
         "barge movement",
     )
-
-
-def barge_movement_in_user_scope(
-    transactions: list[OperationTransaction],
-    current_user: User,
-    db: Session,
-) -> bool:
-    party_location_codes = [
-        getattr(transaction, field_name, None)
-        for transaction in transactions
-        for field_name in TRANSACTION_PARTY_LOCATION_FIELDS
-    ]
-    return user_is_party_to_location_codes(current_user, db, party_location_codes)
 
 
 def barge_ticket_movement_role(
@@ -375,38 +362,35 @@ def get_barge_voyages(
     approved_barge_transactions = [
         tx for tx in approved_transactions if is_barge_transaction(db, tx)
     ]
-    convoy_keys = {
-        str(tx.convoy_number or "").strip().lower()
-        for tx in approved_barge_transactions
-        if clean_optional_text(tx.convoy_number)
-    }
-    related_transactions = (
-        db.query(OperationTransaction)
-        .filter(func.lower(func.trim(OperationTransaction.convoy_number)).in_(convoy_keys))
-        .all()
-        if convoy_keys
-        else []
-    )
-    related_barge_transactions = [
-        tx for tx in related_transactions if is_barge_transaction(db, tx)
-    ]
-    scope_rows_by_convoy = {}
-    for tx in related_barge_transactions:
-        key = str(tx.convoy_number or "").strip().lower()
-        scope_rows_by_convoy.setdefault(key, []).append(tx)
+    # A related draft/receiver can grant visibility to the entire movement.
+    # Resolve assignments once, and skip the second scan for unrestricted users.
+    allowed = get_user_location_codes(current_user, db)
+    transactions = approved_barge_transactions
+    if allowed is not None:
+        def convoy_key(tx):
+            return str(tx.convoy_number or "").strip().lower()
 
-    transactions = [
-        tx
-        for tx in approved_barge_transactions
-        if barge_movement_in_user_scope(
-            scope_rows_by_convoy.get(
-                str(tx.convoy_number or "").strip().lower(),
-                [tx],
-            ),
-            current_user,
-            db,
-        )
-    ]
+        parties = {}
+        for tx in approved_barge_transactions:
+            if convoy_key(tx):
+                parties.setdefault(convoy_key(tx), []).extend(
+                    getattr(tx, field, None) for field in TRANSACTION_PARTY_LOCATION_FIELDS
+                )
+        if parties:
+            related = db.query(OperationTransaction).filter(
+                func.lower(func.trim(OperationTransaction.convoy_number)).in_(list(parties)),
+                or_(OperationTransaction.status != APPROVED_TRANSACTION_STATUS,
+                    OperationTransaction.status.is_(None)),
+            )
+            for tx in related:
+                if convoy_key(tx) in parties and is_barge_transaction(db, tx):
+                    parties[convoy_key(tx)].extend(
+                        getattr(tx, field, None) for field in TRANSACTION_PARTY_LOCATION_FIELDS
+                    )
+        visible = {
+            key for key, codes in parties.items() if party_locations_in_scope(allowed, codes)
+        }
+        transactions = [tx for tx in approved_barge_transactions if convoy_key(tx) in visible]
 
     voyages = {}
     asset_name_cache = {}
@@ -419,7 +403,7 @@ def get_barge_voyages(
 
     for tx in transactions:
         convoy = clean_optional_text(tx.convoy_number)
-        if convoy is None or not is_barge_transaction(db, tx):
+        if convoy is None:
             continue
 
         key = convoy.lower()

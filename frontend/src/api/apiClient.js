@@ -100,11 +100,15 @@ const fetchWithTimeout = async (url, options = {}, timeoutMs = REQUEST_TIMEOUT_M
   }
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const cancel = () => controller.abort()
+  if (options.signal?.aborted) cancel()
+  else options.signal?.addEventListener('abort', cancel, { once: true })
+  const timer = setTimeout(cancel, timeoutMs)
 
   try {
     return await fetch(url, { credentials: 'include', ...options, signal: controller.signal })
   } catch (error) {
+    if (options.signal?.aborted) throw error
     if (error?.name === 'AbortError') {
       throw new Error(
         'The server took too long to respond. Check the operation status before retrying, particularly for backups and restores.',
@@ -116,6 +120,7 @@ const fetchWithTimeout = async (url, options = {}, timeoutMs = REQUEST_TIMEOUT_M
     }
     throw error
   } finally {
+    options.signal?.removeEventListener('abort', cancel)
     clearTimeout(timer)
   }
 }
@@ -215,8 +220,8 @@ export const apiRequest = async (endpoint, options = {}, timeoutMs = REQUEST_TIM
   return data
 }
 
-export const apiGet = async (endpoint) => {
-  return apiRequest(endpoint)
+export const apiGet = async (endpoint, { signal } = {}) => {
+  return apiRequest(endpoint, { signal })
 }
 
 export const apiPost = async (endpoint, body, timeoutMs) => {

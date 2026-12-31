@@ -35,6 +35,38 @@ const downloadCsv = (filename, headers, rows) => {
   URL.revokeObjectURL(url)
 }
 
+const fsoColumns = [
+  { key: 'ticketNumber', label: 'Ticket' },
+  { key: 'operationNumber', label: 'Operation No' },
+  { key: 'operationLabel', label: 'Operation' },
+  { key: 'operationDate', label: 'Date', type: 'date' },
+  {
+    key: 'locationName',
+    label: 'Location',
+    accessor: (ticket) => {
+      const name = ticket.locationName || ticket.locationCode || ''
+      const code = ticket.locationCode || ''
+      return name && code ? `${name} (${code})` : name || code || '-'
+    },
+  },
+  { key: 'shuttleNumber', label: 'Shuttle' },
+  {
+    key: 'fsoAssetName',
+    label: 'FSO Asset',
+    accessor: (ticket) => {
+      const name = ticket.fsoAssetName || ticket.fsoAssetCode || ''
+      const code = ticket.fsoAssetCode || ''
+      return name && code ? `${name} (${code})` : name || code || '-'
+    },
+  },
+  { key: 'productName', label: 'Product' },
+  { key: 'vesselQuantityBbl', label: 'Vessel Qty (bbl)', type: 'number' },
+  { key: 'movementQtyBbl', label: 'Movement Qty (bbl)', type: 'number' },
+  { key: 'varianceBbl', label: 'Variance (bbl)', type: 'number' },
+  { key: 'status', label: 'Ticket Status' },
+  { key: 'voyageStatus', label: 'Voyage Status' },
+]
+
 function FSOTracking({ locations = [], assets = [] }) {
   const profile = useCompanyPrintProfile()
   const { requestPrint } = usePrintDialog()
@@ -64,49 +96,17 @@ function FSOTracking({ locations = [], assets = [] }) {
   const [fsoPage, setFsoPage] = useState(1)
   const fsoPageSize = usePageSize()
 
-  const fsoColumns = [
-    { key: 'ticketNumber', label: 'Ticket' },
-    { key: 'operationNumber', label: 'Operation No' },
-    { key: 'operationLabel', label: 'Operation' },
-    { key: 'operationDate', label: 'Date', type: 'date' },
-    {
-      key: 'locationName',
-      label: 'Location',
-      accessor: (ticket) => {
-        const name = ticket.locationName || ticket.locationCode || ''
-        const code = ticket.locationCode || ''
-        return name && code ? `${name} (${code})` : name || code || '-'
-      },
-    },
-    { key: 'shuttleNumber', label: 'Shuttle' },
-    {
-      key: 'fsoAssetName',
-      label: 'FSO Asset',
-      accessor: (ticket) => {
-        const name = ticket.fsoAssetName || ticket.fsoAssetCode || ''
-        const code = ticket.fsoAssetCode || ''
-        return name && code ? `${name} (${code})` : name || code || '-'
-      },
-    },
-    { key: 'productName', label: 'Product' },
-    { key: 'vesselQuantityBbl', label: 'Vessel Qty (bbl)', type: 'number' },
-    { key: 'movementQtyBbl', label: 'Movement Qty (bbl)', type: 'number' },
-    { key: 'varianceBbl', label: 'Variance (bbl)', type: 'number' },
-    { key: 'status', label: 'Ticket Status' },
-    { key: 'voyageStatus', label: 'Voyage Status' },
-  ]
-
-  const fetchFsoGroups = async (tabValue) => {
+  const fetchFsoGroups = async (tabValue, signal) => {
     const allGroups = []
     let page = 1
     let hasMore = true
-    while (hasMore) {
+    while (hasMore && !signal.aborted) {
       const data = await getFSOTracking({
         tab: tabValue,
         include_tickets: true,
         page,
         page_size: 200,
-      })
+      }, signal)
       const rows = data.rows || []
       allGroups.push(...rows)
       hasMore = Boolean(data.has_more)
@@ -115,17 +115,18 @@ function FSOTracking({ locations = [], assets = [] }) {
     return allGroups
   }
 
-  const loadFsoTickets = async () => {
+  const loadFsoTickets = async (signal) => {
     try {
       setFsoLoading(true)
       // Both OPEN and CLOSED voyages are needed for the "all transactions"
       // summary. A voyage is either open or closed, so the two sets are
       // disjoint and can be merged safely.
       const allGroups = await Promise.all([
-        fetchFsoGroups('OPEN'),
-        fetchFsoGroups('CLOSED'),
+        fetchFsoGroups('OPEN', signal),
+        fetchFsoGroups('CLOSED', signal),
       ]).then((results) => results.flat())
 
+      if (signal.aborted) return
       const tickets = []
       for (const group of allGroups) {
         const voyageStatus = group.voyage_status || 'OPEN'
@@ -141,15 +142,17 @@ function FSOTracking({ locations = [], assets = [] }) {
       }
       setFsoTickets(tickets)
     } catch (e) {
-      notifyError(e.message || 'Unable to load FSO tracking summary')
+      if (!signal.aborted) notifyError(e.message || 'Unable to load FSO tracking summary')
     } finally {
-      setFsoLoading(false)
+      if (!signal.aborted) setFsoLoading(false)
     }
   }
 
   useEffect(() => {
+    const controller = new AbortController()
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadFsoTickets()
+    loadFsoTickets(controller.signal)
+    return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 

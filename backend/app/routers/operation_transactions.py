@@ -1164,9 +1164,6 @@ def get_operation_transactions_paged(
             OperationTransaction.primary_asset_code.ilike(resolved_asset_code)
         )
 
-    if resolved_status:
-        base_query = base_query.filter(OperationTransaction.status == resolved_status)
-
     if resolved_search:
         s = f"%{resolved_search.lower()}%"
         base_query = base_query.filter(
@@ -1183,49 +1180,19 @@ def get_operation_transactions_paged(
             )
         )
 
-    total_rows = base_query.count()
-
-    count_query = (
-        db.query(OperationTransaction.status, func.count(OperationTransaction.id))
-        .outerjoin(OT, OT.operation_type_code == OperationTransaction.operation_type_code)
-        .outerjoin(LOC, LOC.location_code == OperationTransaction.origin_location_code)
-        .outerjoin(AST, AST.asset_code == OperationTransaction.primary_asset_code)
-    )
-
-    if allowed is not None:
-        count_query = apply_transaction_party_scope_filter(
-            count_query, OperationTransaction, current_user, db
-        )
-
-    if date_from:
-        count_query = count_query.filter(OperationTransaction.operation_date >= date_from)
-    if date_to:
-        count_query = count_query.filter(OperationTransaction.operation_date <= date_to)
-    if resolved_operation_type_code:
-        count_query = count_query.filter(OperationTransaction.operation_type_code.ilike(resolved_operation_type_code))
-    if resolved_location_code:
-        count_query = count_query.filter(OperationTransaction.origin_location_code.ilike(resolved_location_code))
-    if resolved_asset_code:
-        count_query = count_query.filter(OperationTransaction.primary_asset_code.ilike(resolved_asset_code))
-    if resolved_search:
-        s = f"%{resolved_search.lower()}%"
-        count_query = count_query.filter(
-            or_(
-                func.lower(func.coalesce(OperationTransaction.operation_ticket_number, "")).ilike(s),
-                func.lower(func.coalesce(OperationTransaction.operation_number, "")).ilike(s),
-                func.lower(func.coalesce(OperationTransaction.operation_type_code, "")).ilike(s),
-                func.lower(func.coalesce(OT.operation_type_name, "")).ilike(s),
-                func.lower(func.coalesce(OperationTransaction.origin_location_code, "")).ilike(s),
-                func.lower(func.coalesce(LOC.location_name, "")).ilike(s),
-                func.lower(func.coalesce(OperationTransaction.primary_asset_code, "")).ilike(s),
-                func.lower(func.coalesce(AST.asset_name, "")).ilike(s),
-                func.lower(func.coalesce(OperationTransaction.status, "")).ilike(s),
-            )
-        )
-
+    # One aggregation supplies both tab counts and the filtered page total.
+    # Keep null/blank statuses in the all-status total even though they have no tab.
     status_counts_raw = (
-        count_query.group_by(OperationTransaction.status).all()
+        base_query.with_entities(OperationTransaction.status, func.count(OperationTransaction.id))
+        .group_by(OperationTransaction.status)
+        .all()
     )
+    total_rows = sum(
+        count for status, count in status_counts_raw
+        if not resolved_status or status == resolved_status
+    )
+    if resolved_status:
+        base_query = base_query.filter(OperationTransaction.status == resolved_status)
 
     status_counts = [
         {"status": (row[0] or ""), "count": int(row[1] or 0)}

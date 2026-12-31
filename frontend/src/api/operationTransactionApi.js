@@ -108,7 +108,7 @@ export const getOperationTransactions = async (filters = {}) => {
   return data.map(convertOperationTransactionFromApi)
 }
 
-export const getOperationTransactionsPaged = async (filters = {}) => {
+export const getOperationTransactionsPaged = async (filters = {}, signal) => {
   const queryParams = new URLSearchParams()
 
   if (filters.dateFrom) queryParams.append('date_from', filters.dateFrom)
@@ -126,7 +126,7 @@ export const getOperationTransactionsPaged = async (filters = {}) => {
   queryParams.append('page_size', String(filters.pageSize || 20))
 
   const path = `/operation-transactions/paged?${queryParams.toString()}`
-  return apiGet(path)
+  return apiGet(path, { signal })
 }
 
 export const getOperationTransactionDetail = async (transactionId) => {

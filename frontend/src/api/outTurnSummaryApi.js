@@ -34,13 +34,13 @@ const buildQueryString = (filters = {}) => {
   return params.toString()
 }
 
-export const getOutTurnSummary = async (filters = {}) => {
+export const getOutTurnSummary = async (filters = {}, signal) => {
   const queryString = buildQueryString(filters)
   const path = queryString
     ? `/out-turn-summary?${queryString}`
     : '/out-turn-summary'
 
-  const data = await apiGet(path)
+  const data = await apiGet(path, { signal })
 
   return {
     rows: data.rows || [],

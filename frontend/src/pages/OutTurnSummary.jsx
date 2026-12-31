@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import useLatestRead from '../hooks/useLatestRead'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   getOutTurnSummary,
   getOutTurnSummaryConfig,
@@ -24,17 +25,17 @@ import {
 
 const COLUMN_GROUPS = ['Base', 'Input', 'Calculated', 'Computed']
 
+const emptyFilters = {
+  locationCode: '',
+  tankAssetCode: '',
+  productName: '',
+  dateFrom: '',
+  dateTo: '',
+}
+
 function OutTurnSummary({ locations, assets, loggedInUser }) {
   const profile = useCompanyPrintProfile()
   const { requestPrint } = usePrintDialog()
-
-  const emptyFilters = {
-    locationCode: '',
-    tankAssetCode: '',
-    productName: '',
-    dateFrom: '',
-    dateTo: '',
-  }
 
   const isAdminBootstrap =
     loggedInUser?.isAdmin === true ||
@@ -153,11 +154,14 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
     return grouped
   }, [configDraft])
 
-  const loadReport = async (activeFilters = filters) => {
+  const { beginRead } = useLatestRead()
+  const loadReport = useCallback(async (activeFilters) => {
+    const signal = beginRead()
     try {
       setLoading(true)
 
-      const reportData = await getOutTurnSummary(activeFilters)
+      const reportData = await getOutTurnSummary(activeFilters, signal)
+      if (signal.aborted) return
 
       setRows(reportData.rows || [])
       setConfiguredColumns(reportData.columns || [])
@@ -165,15 +169,17 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
       setReportMeta(reportData)
       setCurrentPage(1)
     } catch (error) {
+      if (signal.aborted) return
       notifyError(error.message)
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
-  }
+  }, [beginRead, notifyError])
 
   useEffect(() => {
-    loadReport(emptyFilters)
-  }, [])
+    const timer = setTimeout(() => loadReport(emptyFilters), 0)
+    return () => clearTimeout(timer)
+  }, [loadReport])
 
   const openConfigModal = async () => {
     try {

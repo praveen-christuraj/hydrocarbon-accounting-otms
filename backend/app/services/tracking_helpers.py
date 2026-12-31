@@ -61,6 +61,23 @@ from app.services.tracking_config import (
 # Shared shuttle/FSO helpers
 # ---------------------------------------------------------------------------
 
+def iter_tracking_payloads(db: Session, transactions, field_code: str):
+    """Yield one raw payload per scoped ticket in input order, including missing payloads."""
+    for start in range(0, len(transactions), 500):
+        batch = transactions[start:start + 500]
+        values = db.query(
+            OperationTransactionValue.transaction_id, OperationTransactionValue.field_value
+        ).filter(
+            OperationTransactionValue.transaction_id.in_([tx.id for tx in batch]),
+            OperationTransactionValue.field_code == field_code,
+        ).order_by(OperationTransactionValue.id)
+        payloads = {}
+        for ticket_id, value in values:
+            payloads.setdefault(ticket_id, value)
+        for tx in batch:
+            yield tx, payloads.get(tx.id)
+
+
 def _sf(v):
     try:
         return float(v or 0.0)

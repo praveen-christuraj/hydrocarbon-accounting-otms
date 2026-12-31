@@ -1,6 +1,6 @@
 import { logUiAction } from '../utils/actionLogger'
 import { resolveReceiverCode, resolveSenderCode } from '../utils/senderReceiver'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   acknowledgeTankerReceipt,
@@ -154,6 +154,18 @@ function buildTankerConvoys(rows = []) {
   })
 }
 
+const convoyColumns = [
+  { key: 'convoyNumber', label: 'Convoy No' },
+  { key: 'status', label: 'Status' },
+  { key: 'tankers', label: 'Tanker(s)', accessor: (row) =>
+    row.tankers.map(tankerLabel).join(', ') },
+  { key: 'ticketCount', label: 'Tickets', type: 'number' },
+  { key: 'senderText', label: 'Sender' },
+  { key: 'receiverText', label: 'Receiver' },
+  { key: 'firstOperationDate', label: 'First Date', type: 'date' },
+  { key: 'lastOperationDate', label: 'Last Date', type: 'date' },
+]
+
 function TankerTracking({
   locations = [],
   operationTypes = [],
@@ -180,10 +192,7 @@ function TankerTracking({
       ),
     )
 
-  const canManage = useMemo(() => {
-    if (isAdminBootstrap) return true
-    return hasPermission('Create Operation Entry')
-  }, [loggedInUser])
+  const canManage = isAdminBootstrap || hasPermission('Create Operation Entry')
 
   const canAcknowledgeReceipt =
     isAdminBootstrap ||
@@ -194,15 +203,7 @@ function TankerTracking({
   const canCreateReceivingTicket =
     isAdminBootstrap || canManage || hasPermission('Create Receiving Ticket')
 
-  const [report, setReport] = useState({
-    rows: [],
-    totalGroups: 0,
-    pendingReceipts: 0,
-    receivedGroups: 0,
-    comparedGroups: 0,
-    sealMismatchGroups: 0,
-    quantityVarianceGroups: 0,
-  })
+  const [report, setReport] = useState(null)
   const [tripTab, setTripTab] = useState('OPEN')
   const [loading, setLoading] = useState(false)
 
@@ -301,34 +302,39 @@ function TankerTracking({
     return String(matchingTemplates[0].id)
   }
 
-  const loadTracking = async () => {
+  const loadTracking = async (signal) => {
     try {
       setLoading(true)
 
-      const data = await getTankerTracking({})
+      const data = await getTankerTracking({}, signal)
+      if (signal?.aborted) return
       setReport(data)
       return data
     } catch (error) {
-      notifyError(error.message || 'Unable to load Tanker Tracking')
+      if (!signal?.aborted) notifyError(error.message || 'Unable to load Tanker Tracking')
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }
 
   useEffect(() => {
+    const controller = new AbortController()
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    loadTracking()
+    loadTracking(controller.signal)
+    return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const convoys = useMemo(
-    () => buildTankerConvoys(report.rows || []),
-    [report.rows],
+    () => buildTankerConvoys(report?.rows || []),
+    [report?.rows],
   )
 
-  const tabConvoys = convoys.filter(
-    (convoy) =>
+  const tabConvoys = useMemo(
+    () => convoys.filter((convoy) =>
       tripTab === 'CLOSED' ? convoy.status === 'CLOSED' : convoy.status !== 'CLOSED',
+    ),
+    [convoys, tripTab],
   )
 
   const convoyCounts = useMemo(
@@ -338,18 +344,6 @@ function TankerTracking({
     }),
     [convoys],
   )
-
-  const convoyColumns = [
-    { key: 'convoyNumber', label: 'Convoy No' },
-    { key: 'status', label: 'Status' },
-    { key: 'tankers', label: 'Tanker(s)', accessor: (row) =>
-      row.tankers.map(tankerLabel).join(', ') },
-    { key: 'ticketCount', label: 'Tickets', type: 'number' },
-    { key: 'senderText', label: 'Sender' },
-    { key: 'receiverText', label: 'Receiver' },
-    { key: 'firstOperationDate', label: 'First Date', type: 'date' },
-    { key: 'lastOperationDate', label: 'Last Date', type: 'date' },
-  ]
 
   const convoyFilters = useDataFilters(tabConvoys, convoyColumns, {
     module: 'Tanker Tracking',
@@ -379,25 +373,16 @@ function TankerTracking({
 
   const [convoyError, setConvoyError] = useState('')
 
-  const openConvoy = async (convoyNo, reload = true) => {
+  const openConvoy = (convoyNo, choices = convoys) => {
     const clean = String(convoyNo || '').trim()
     if (!clean) return
-
     logUiAction('Tanker Tracking', 'Open Convoy', { convoyNumber: clean })
     setConvoyNumber(clean)
     setConvoyError('')
-
-    const data = reload ? await loadTracking() : null
-    const rows = (data ? data.rows : report.rows) || []
-
-    const found = buildTankerConvoys(rows).find(
-      (c) => c.convoyNumber === clean,
-    )
+    const found = choices.find((c) => c.convoyNumber === clean)
     setSelectedConvoy(found || null)
     setConvoyDetailOpen(true)
-    if (!found) {
-      notifyError(`Convoy ${clean} not found`)
-    }
+    if (!found) notifyError(`Convoy ${clean} not found`)
   }
 
   const closeConvoyDetail = () => {
@@ -410,8 +395,17 @@ function TankerTracking({
 
   const handleSearchConvoy = async (e) => {
     e.preventDefault()
-    setConvoyDetailOpen(true)
-    await openConvoy(convoyNumber, true)
+    const clean = convoyNumber.trim()
+    if (!clean) return
+    try {
+      setLoading(true)
+      const data = await getTankerTracking({ convoy_number: clean })
+      openConvoy(clean, buildTankerConvoys(data.rows))
+    } catch (error) {
+      notifyError(error.message || 'Unable to load convoy')
+    } finally {
+      setLoading(false)
+    }
   }
 
   // Auto-open the convoy detail when arriving with ?convoy_number=...
@@ -419,11 +413,15 @@ function TankerTracking({
     const params = new URLSearchParams(location.search)
     return String(params.get('convoy_number') || '').trim()
   }, [location.search])
-  const [autoOpenedConvoy, setAutoOpenedConvoy] = useState('')
-  if (convoyFromUrl && autoOpenedConvoy !== convoyFromUrl) {
-    setAutoOpenedConvoy(convoyFromUrl)
-    openConvoy(convoyFromUrl, true)
-  }
+  // Reuse the initial scoped list instead of fetching all movements again.
+  const autoOpenedConvoy = useRef('')
+  useEffect(() => {
+    if (!convoyFromUrl) autoOpenedConvoy.current = ''
+    if (!report || !convoyFromUrl || autoOpenedConvoy.current === convoyFromUrl) return
+    autoOpenedConvoy.current = convoyFromUrl
+    openConvoy(convoyFromUrl)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convoyFromUrl, report])
 
   const openConvoyComparisonReport = () => {
     const comparisons =
@@ -934,7 +932,7 @@ function TankerTracking({
                   <button
                     type="button"
                     disabled={loading}
-                    onClick={() => openConvoy(row.convoyNumber, false)}
+                    onClick={() => openConvoy(row.convoyNumber)}
                   >
                     View
                   </button>

@@ -108,6 +108,10 @@ def test_shuttle_summary_detail_export_and_closed_voyage_agree(client, db):
     params = {"date_from": "2026-10-05", "search": "SH-4"}
     summary = client.get("/shuttle-fso/shuttle-tracking", params=params, headers=headers)
     assert summary.status_code == 200, summary.text
+    badge = client.get("/shuttle-fso/shuttle-tracking", params={**params, "count_only": True}, headers=headers)
+    assert badge.status_code == 200, badge.text
+    assert badge.json()["total_groups"] == summary.json()["total_groups"] == 1
+    assert badge.json()["rows"] == []
     summary = summary.json()["rows"][0]
     detail = client.get("/shuttle-fso/shuttle-tracking", params={**params, "include_tickets": True}, headers=headers).json()["rows"][0]
     for row in (summary, detail):

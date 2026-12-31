@@ -21,6 +21,7 @@ from app.dependencies.permissions import (
 from app.routers.tank_operation_summary import (
     extract_tank_gauging_columns,
     get_tank_gauging_payload_map,
+    load_gauging_snapshots,
 )
 from app.utils.pagination import (
     DEFAULT_REPORT_PAGE_SIZE,
@@ -581,6 +582,8 @@ def _build_row(
     resolved=_UNSET,
     tank_ops_by_code=None,
     tank_ops_by_id=None,
+    extracted=None,
+    current=None,
 ):
     if location is _UNSET:
         location = get_location_by_code(transaction.origin_location_code, db)
@@ -593,8 +596,10 @@ def _build_row(
         )
     operation_date, operation_time, _operation_datetime, accounting_date = resolved
 
-    extracted = _extract_payload_columns(payload)
-    current = _extract_stock_volumes(extracted)
+    if extracted is None:
+        extracted = _extract_payload_columns(payload)
+    if current is None:
+        current = _extract_stock_volumes(extracted)
 
     previous_nsv = safe_float(previous.get("nsv"))
     previous_gsv = safe_float(previous.get("gsv"))
@@ -746,6 +751,8 @@ def _build_out_turn_summary_result(
     date_from: str | None = None,
     date_to: str | None = None,
     current_user: User | None = None,
+    offset: int = 0,
+    limit: int | None = None,
 ):
     """Build full chronological chains per tank from payload gauging date/time,
     then slice rows strictly by resolved ``accounting_date``.
@@ -756,24 +763,20 @@ def _build_out_turn_summary_result(
     # Load all approved non-hold Tank Gauging tickets for the requested
     # location / tank (product is filtered on output rows so an intermediate
     # product rename never drops a tank snapshot from the chain).
-    all_transactions = (
+    all_transactions, payload_map = load_gauging_snapshots(
         _get_transaction_query(
             db,
             location_code=location_code,
             tank_asset_code=tank_asset_code,
             current_user=current_user,
         )
-        .order_by(OperationTransaction.id.asc())
-        .all()
     )
 
     if not all_transactions:
         effective_from_iso = (
             explicit_date_from.isoformat() if explicit_date_from is not None else None
         )
-        return [], effective_from_iso, False
-
-    payload_map = get_tank_gauging_payload_map(db, [tx.id for tx in all_transactions])
+        return [], effective_from_iso, False, 0
 
     setting_cache = {}
     resolved_by_tx = {}
@@ -835,10 +838,13 @@ def _build_out_turn_summary_result(
     tank_ops_by_id = {op.id: op for op in all_tank_ops}
 
     rows = []
+    total_rows = 0
+    product_key = (clean_optional_text(product_name) or "").casefold()
 
     for group_key in sorted(grouped.keys()):
         group_transactions = sorted(grouped[group_key], key=_tx_sort_key)
         previous = {"nsv": 0.0, "gsv": 0.0, "lt": 0.0, "mt": 0.0}
+        previous_payload = None
         sequence = 0
 
         for tx in group_transactions:
@@ -848,21 +854,31 @@ def _build_out_turn_summary_result(
 
             resolved = resolved_by_tx[tx.id]
             eff_acc = resolved[3] or resolved[0] or tx.operation_date
-            extracted = _extract_payload_columns(payload)
-            current = _extract_stock_volumes(extracted)
-
             in_window = (
                 (window_from is None or (eff_acc or date.min) >= window_from)
                 and (explicit_date_to is None or (eff_acc or date.max) <= explicit_date_to)
             )
 
-            if in_window:
+            # Count matching snapshots, but retain the preceding stock even
+            # across product changes, date boundaries and page boundaries.
+            matches = in_window and (
+                not product_key or str(tx.product_name or "").casefold() == product_key
+            )
+            if matches:
+                total_rows += 1
+            if matches and total_rows > offset and (limit is None or len(rows) < limit):
+                if previous_payload is not None:
+                    previous = _extract_stock_volumes(_extract_payload_columns(previous_payload))
+                extracted = _extract_payload_columns(payload)
+                current = _extract_stock_volumes(extracted)
                 row = _build_row(
                     db,
                     tx,
                     payload,
                     sequence=sequence,
                     previous=previous,
+                    extracted=extracted,
+                    current=current,
                     location=locations_by_code.get(_key(tx.origin_location_code)),
                     asset=assets_by_code.get(_key(tx.primary_asset_code)),
                     resolved=resolved,
@@ -871,20 +887,16 @@ def _build_out_turn_summary_result(
                 )
                 rows.append(row)
 
-            previous = current
+                previous = current
+                previous_payload = None
+            else:
+                # Stock is a snapshot, so only the most recent skipped payload
+                # can supply the opening balance for the next displayed row.
+                previous_payload = payload
             sequence += 1
 
-    cleaned_product_name = clean_optional_text(product_name)
-    if cleaned_product_name:
-        product_key = cleaned_product_name.casefold()
-        rows = [
-            row
-            for row in rows
-            if str(row.get("product_name") or "").casefold() == product_key
-        ]
-
     effective_from_iso = window_from.isoformat() if window_from is not None else None
-    return rows, effective_from_iso, default_window_applied
+    return rows, effective_from_iso, default_window_applied, total_rows
 
 
 def get_out_turn_summary_rows(
@@ -896,7 +908,7 @@ def get_out_turn_summary_rows(
     date_to: str | None = None,
     current_user: User | None = None,
 ):
-    rows, _eff_from, _window_applied = _build_out_turn_summary_result(
+    rows, _eff_from, _window_applied, _total = _build_out_turn_summary_result(
         db,
         location_code=location_code,
         tank_asset_code=tank_asset_code,
@@ -1038,7 +1050,11 @@ def get_out_turn_summary(
         db,
     )
 
-    all_rows, effective_date_from, default_window_applied = _build_out_turn_summary_result(
+    safe_page = clamp_page(page)
+    safe_page_size = clamp_limit(
+        page_size, DEFAULT_REPORT_PAGE_SIZE, MAX_REPORT_PAGE_SIZE
+    )
+    rows, effective_date_from, default_window_applied, total_rows = _build_out_turn_summary_result(
         db,
         location_code=location_code,
         tank_asset_code=tank_asset_code,
@@ -1046,15 +1062,9 @@ def get_out_turn_summary(
         date_from=date_from,
         date_to=date_to,
         current_user=current_user,
+        offset=(safe_page - 1) * safe_page_size,
+        limit=safe_page_size,
     )
-
-    safe_page = clamp_page(page)
-    safe_page_size = clamp_limit(
-        page_size, DEFAULT_REPORT_PAGE_SIZE, MAX_REPORT_PAGE_SIZE
-    )
-    total_rows = len(all_rows)
-    start = (safe_page - 1) * safe_page_size
-    rows = all_rows[start : start + safe_page_size]
 
     column_response = build_available_columns_response(
         db,

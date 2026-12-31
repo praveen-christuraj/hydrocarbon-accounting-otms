@@ -1,3 +1,4 @@
+import useLatestRead from '../hooks/useLatestRead'
 import { Link } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -173,15 +174,17 @@ function OperationTransactionRegister({
     [selectedList]
   )
 
-  const activeOperationTypes = operationTypes.filter((item) => item.status === 'Active')
-  const activeLocations = locations.filter((item) => item.status === 'Active')
-  const activeAssets = assets.filter((item) => item.status === 'Active')
-
-  const selectedLocation = activeLocations.find(
-    (location) => String(location.id) === String(filters.locationId)
+  const activeOperationTypes = useMemo(
+    () => operationTypes.filter((item) => item.status === 'Active'), [operationTypes]
   )
-
+  const activeLocations = useMemo(
+    () => locations.filter((item) => item.status === 'Active'), [locations]
+  )
   const filteredAssetsForLocation = useMemo(() => {
+    const activeAssets = assets.filter((item) => item.status === 'Active')
+    const selectedLocation = activeLocations.find(
+      (location) => String(location.id) === String(filters.locationId)
+    )
     if (!filters.locationId || !selectedLocation) {
       return activeAssets
     }
@@ -193,7 +196,7 @@ function OperationTransactionRegister({
         asset.assetScope === 'Global'
       )
     })
-  }, [activeAssets, filters.locationId, selectedLocation])
+  }, [assets, filters.locationId, activeLocations])
 
   const statusCountMap = useMemo(() => {
     const map = {}
@@ -208,14 +211,17 @@ function OperationTransactionRegister({
     return Object.values(statusCountMap).reduce((sum, v) => sum + Number(v || 0), 0)
   }, [statusCountMap])
 
+  const { beginRead, cancelRead } = useLatestRead()
   const loadPaged = async () => {
+    const signal = beginRead()
     try {
       setLoading(true)
       const data = await getOperationTransactionsPaged({
         ...filters,
         page,
         pageSize,
-      })
+      }, signal)
+      if (signal.aborted) return
 
       setRows(Array.isArray(data?.rows) ? data.rows : [])
       setTotalRows(Number(data?.total_rows || 0))
@@ -223,20 +229,24 @@ function OperationTransactionRegister({
       setStatusCounts(Array.isArray(data?.status_counts) ? data.status_counts : [])
       clearError()
     } catch (error) {
+      if (signal.aborted) return
       notifyError(error.message)
     } finally {
-      setLoading(false)
+      if (!signal.aborted) setLoading(false)
     }
   }
 
+  const lastSearch = useRef(filters.searchText)
   useEffect(() => {
-    const delay = setTimeout(() => {
-      loadPaged()
-    }, 300)
-
-    return () => clearTimeout(delay)
+    const typing = lastSearch.current !== filters.searchText
+    lastSearch.current = filters.searchText
+    const delay = setTimeout(loadPaged, typing ? 300 : 0)
+    return () => {
+      clearTimeout(delay)
+      cancelRead()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters, page, pageSize])
+  }, [filters, page, pageSize, cancelRead])
 
   const handleFilterChange = (e) => {
     const { name, value } = e.target

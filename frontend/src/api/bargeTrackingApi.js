@@ -63,9 +63,9 @@ const toVoyageRow = (row = {}) => ({
  * Barge voyages for the Open / Closed tabs. `tab` is OPEN or CLOSED; the
  * response also carries both tab counts so the tab labels stay accurate.
  */
-export const getBargeVoyages = async (tab = 'OPEN') => {
+export const getBargeVoyages = async (tab = 'OPEN', signal) => {
   const normalizedTab = String(tab || 'OPEN').toUpperCase() === 'CLOSED' ? 'CLOSED' : 'OPEN'
-  const data = await apiGet(`/barge-trip/voyages?tab=${normalizedTab}`)
+  const data = await apiGet(`/barge-trip/voyages?tab=${normalizedTab}`, { signal })
 
   return {
     tab: data.tab || normalizedTab,
