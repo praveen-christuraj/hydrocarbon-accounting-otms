@@ -123,7 +123,7 @@ const convertTicketFromApi = (ticket) => {
     govBbl: Number(ticket.gov_bbl || 0),
     gsvBbl: Number(ticket.gsv_bbl || 0),
     bswBbl: Number(ticket.bsw_bbl || 0),
-    nsvBbl: Number(ticket.nsv_bbl || 0),
+    nsvBbl: ticket.nsv_bbl == null ? null : Number(ticket.nsv_bbl),
     lt: Number(ticket.lt || 0),
     mt: Number(ticket.mt || 0),
 
@@ -254,11 +254,17 @@ export const getTankerSenderReference = async (senderTransactionId) => {
 }
 
 export const closeTankerMovement = async ({
-  acknowledgementId,
+  convoyNumber,
+  groups,
   closureRemarks,
 }) => {
   return apiPost('/tanker-tracking/close', {
-    acknowledgement_id: Number(acknowledgementId),
+    convoy_number: convoyNumber,
+    members: groups.map((group) => ({
+      acknowledgement_id: group.acknowledgementId,
+      sender_transaction_id: group.senderTicket.transactionId,
+      receiver_transaction_id: group.latestReceiverTicket.transactionId,
+    })),
     closure_remarks:
       closureRemarks && String(closureRemarks).trim() !== ''
         ? String(closureRemarks).trim()

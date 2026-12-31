@@ -1,4 +1,5 @@
 from datetime import datetime, date, timezone
+from math import isfinite
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, literal, or_
 from sqlalchemy.orm import Session
@@ -363,7 +364,7 @@ def get_filtered_tanker_transaction_report_rows(
 
     if cleaned_convoy_number:
         query = query.filter(
-            OperationTransaction.convoy_number.ilike(cleaned_convoy_number)
+            convoy_matches(cleaned_convoy_number)
         )
 
     if cleaned_status:
@@ -781,7 +782,8 @@ def build_tanker_seal_checks(sender_ticket: dict | None, receiver_ticket: dict |
 
 def build_tanker_quantity_comparison(sender_ticket: dict | None, receiver_ticket: dict | None):
     if (not sender_ticket or not receiver_ticket
-            or sender_ticket.get("payload_missing") or receiver_ticket.get("payload_missing")):
+            or sender_ticket.get("payload_missing") or receiver_ticket.get("payload_missing")
+            or sender_ticket.get("has_nsv") is False or receiver_ticket.get("has_nsv") is False):
         return None
 
     sender_gov = safe_float(sender_ticket.get("gov_bbl"))
@@ -979,7 +981,7 @@ def build_tanker_tracking_groups(tickets: list[dict], db: Session):
 
         tanker_asset_code = clean_optional_text(ticket.get("tanker_asset_code")) or "UNKNOWN_TANKER"
 
-        group_key = f"{convoy_label}::{tanker_asset_code}"
+        group_key = f"{convoy_label.lower()}::{tanker_asset_code.lower()}"
 
         if group_key not in grouped:
             grouped[group_key] = {
@@ -1190,17 +1192,7 @@ def build_tanker_tracking_groups(tickets: list[dict], db: Session):
     )
 
 
-def get_tanker_tracking_rows(
-    db: Session,
-    date_from: str | None = None,
-    date_to: str | None = None,
-    convoy_number: str | None = None,
-    location_code: str | None = None,
-    tanker_asset_code: str | None = None,
-    status: str | None = None,
-    search: str | None = None,
-    current_user: User | None = None,
-):
+def tanker_transactions(db: Session):
     # Approved tanker tickets must always reach Tanker Tracking - including
     # tickets that were approved before the tanker payload was stored, or that
     # were captured through a layout which does not write `tanker_payload`.
@@ -1221,13 +1213,7 @@ def get_tanker_tracking_rows(
     # Without configuration the legacy rule (tanker payload or tanker asset) applies.
     configured_codes = configured_operation_type_codes(db, MODULE_TANKER)
 
-    query = (
-        db.query(OperationTransaction)
-        .filter(
-            OperationTransaction.status == APPROVED_TRANSACTION_STATUS,
-            approved_transaction_not_on_correction_hold(db),
-        )
-    )
+    query = db.query(OperationTransaction)
     if configured_codes is not None:
         query = query.filter(
             func.lower(OperationTransaction.operation_type_code).in_(
@@ -1244,6 +1230,29 @@ def get_tanker_tracking_rows(
             ),
         )
 
+    return query
+
+
+def convoy_matches(number):
+    # Convoy identifiers are literal, including underscores and percent signs.
+    return func.lower(func.trim(OperationTransaction.convoy_number)) == number.strip().lower()
+
+
+def get_tanker_tracking_rows(
+    db: Session,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    convoy_number: str | None = None,
+    location_code: str | None = None,
+    tanker_asset_code: str | None = None,
+    status: str | None = None,
+    search: str | None = None,
+    current_user: User | None = None,
+):
+    query = tanker_transactions(db).filter(
+        OperationTransaction.status == APPROVED_TRANSACTION_STATUS,
+        approved_transaction_not_on_correction_hold(db),
+    )
     if current_user is not None:
         query = apply_transaction_party_scope_filter(
             query, OperationTransaction, current_user, db
@@ -1262,7 +1271,7 @@ def get_tanker_tracking_rows(
     cleaned_location_code = clean_optional_text(location_code)
 
     if cleaned_convoy_number:
-        query = query.filter(OperationTransaction.convoy_number.ilike(cleaned_convoy_number))
+        query = query.filter(convoy_matches(cleaned_convoy_number))
 
     if cleaned_location_code:
         if current_user is not None:
@@ -1315,6 +1324,15 @@ def get_tanker_tracking_rows(
         # Internal flag (not part of the API response) - surfaced as a group
         # warning so users know why quantities/seals are empty.
         ticket["payload_missing"] = payload_missing
+        calculated = (tanker_payload or {}).get("calculated") or {}
+        # Keep an explicit zero distinct from missing or malformed quantities.
+        raw_nsv = calculated.get("nsvBbl")
+        if raw_nsv is None:
+            raw_nsv = calculated.get("nsv_bbl")
+        nsv = safe_float(raw_nsv, None)
+        ticket["has_nsv"] = nsv is not None and isfinite(nsv) and nsv >= 0
+        if not ticket["has_nsv"]:
+            ticket["nsv_bbl"] = None
 
         if cleaned_tanker_asset_code:
             ticket_tanker_code = clean_optional_text(ticket.get("tanker_asset_code"))
@@ -1635,7 +1653,7 @@ def acknowledge_tanker_receipt(
     sender_transaction = (
         db.query(OperationTransaction)
         .filter(OperationTransaction.id == request.sender_transaction_id)
-        .first()
+        .with_for_update().first()
     )
 
     if not sender_transaction:
@@ -1707,7 +1725,16 @@ def acknowledge_tanker_receipt(
                 detail="Only Active receiver location can acknowledge receipt",
             )
 
-    new_acknowledgement = TankerReceiptAcknowledgement(
+    # The database permits one acknowledgement per sender. Reuse a revoked
+    # row, retaining the previous decision in the audit log.
+    new_acknowledgement = db.query(TankerReceiptAcknowledgement).filter_by(
+        sender_transaction_id=sender_transaction.id
+    ).with_for_update().first()
+    if new_acknowledgement is None:
+        new_acknowledgement = TankerReceiptAcknowledgement()
+    elif new_acknowledgement.status != "Revoked" or new_acknowledgement.closed_at:
+        raise HTTPException(409, "This receipt cannot be acknowledged again.")
+    values = dict(
         sender_transaction_id=sender_transaction.id,
         convoy_number=sender_transaction.convoy_number,
         tanker_asset_code=sender_ticket.get("tanker_asset_code"),
@@ -1719,6 +1746,9 @@ def acknowledge_tanker_receipt(
         status="Acknowledged",
     )
 
+    for field, value in values.items():
+        setattr(new_acknowledgement, field, value)
+    new_acknowledgement.updated_at = values["acknowledged_at"]
     db.add(new_acknowledgement)
     flush_or_409(db)
 
@@ -1783,7 +1813,7 @@ def revoke_tanker_receipt_acknowledgement(
     acknowledgement = (
         db.query(TankerReceiptAcknowledgement)
         .filter(TankerReceiptAcknowledgement.id == acknowledgement_id)
-        .first()
+        .with_for_update().first()
     )
 
     if not acknowledgement:
@@ -1795,6 +1825,8 @@ def revoke_tanker_receipt_acknowledgement(
         acknowledgement, current_user, db
     )
 
+    if acknowledgement.status == "Closed":
+        raise HTTPException(409, "A closed convoy receipt cannot be revoked.")
     if acknowledgement.status == "Revoked":
         raise HTTPException(
             status_code=400,
@@ -1871,143 +1903,101 @@ def revoke_tanker_receipt_acknowledgement(
     )
 
 
-@router.post(
-    "/close",
-    response_model=TankerReceiptAcknowledgementResponse,
-)
+@router.post("/close")
 def close_tanker_tracking_movement(
     request: TankerTrackingClosureCreate,
     current_user: User = Depends(get_current_user_from_token),
     db: Session = Depends(get_db),
 ):
-    require_user_permission(
-        current_user,
-        "Close Tanker Movement",
-        db,
-    )
+    require_user_permission(current_user, "Close Tanker Movement", db)
+    convoy = request.convoy_number.strip()
+    if not convoy:
+        raise HTTPException(422, "A convoy number is required.")
 
-    acknowledgement = (
-        db.query(TankerReceiptAcknowledgement)
-        .filter(TankerReceiptAcknowledgement.id == request.acknowledgement_id)
-        .first()
+    # Lock the full configured convoy in stable order. A filtered report can
+    # omit a location, an unapproved receipt or a ticket on correction hold.
+    tickets = tanker_transactions(db).filter(
+        convoy_matches(convoy), OperationTransaction.status != "Cancelled",
+    ).order_by(OperationTransaction.id).with_for_update().all()
+    if not tickets:
+        raise HTTPException(404, "Tanker convoy not found.")
+    ids = {ticket.id for ticket in tickets}
+    visible = apply_transaction_party_scope_filter(
+        db.query(OperationTransaction.id).filter(OperationTransaction.id.in_(ids)),
+        OperationTransaction, current_user, db,
     )
+    if {item.id for item in visible} != ids:
+        raise HTTPException(403, "Closure requires access to every ticket in the convoy.")
+    for ticket in tickets:
+        if ticket.status != APPROVED_TRANSACTION_STATUS:
+            raise HTTPException(409, f"{get_transaction_ticket_number(ticket)} is {ticket.status}. Approve or cancel it first.")
 
-    if not acknowledgement:
-        raise HTTPException(
-            status_code=404,
-            detail="Tanker acknowledgement not found",
+    receipts = db.query(TankerReceiptAcknowledgement).filter(
+        TankerReceiptAcknowledgement.sender_transaction_id.in_(ids),
+    ).order_by(TankerReceiptAcknowledgement.id).with_for_update().all()
+    by_id = {ack.id: ack for ack in receipts}
+    rows = get_tanker_tracking_rows(db=db, convoy_number=convoy)
+    expected = {(member.acknowledgement_id, member.sender_transaction_id, member.receiver_transaction_id)
+                for member in request.members}
+    linked_senders = dict(db.query(
+        OperationTransactionValue.transaction_id, OperationTransactionValue.field_value,
+    ).filter(
+        OperationTransactionValue.transaction_id.in_(ids),
+        OperationTransactionValue.field_code == "linked_ticket_id",
+    ).all())
+    covered = set()
+    pending = []
+    for row in rows:
+        tanker = row["tanker_asset_code"]
+        sender = row["sender_ticket"]
+        receiver = row["latest_receiver_ticket"]
+        ack = by_id.get(row["acknowledgement_id"])
+        if not sender or not ack or ack.status not in ("Acknowledged", "Closed"):
+            raise HTTPException(409, f"{tanker} requires an acknowledged sender ticket.")
+        if not receiver or len(row["receiver_tickets"]) != 1:
+            raise HTTPException(409, f"{tanker} requires one approved receiving ticket.")
+        linked_sender = linked_senders.get(receiver["transaction_id"])
+        if linked_sender is not None and str(linked_sender) != str(sender["transaction_id"]):
+            raise HTTPException(409, f"{tanker} receiving ticket links to a different sender.")
+        if not row["quantity_comparison"]:
+            raise HTTPException(409, f"{tanker} requires a complete NSV comparison.")
+        if (ack.convoy_number.strip().lower() != convoy.lower()
+                or (ack.tanker_asset_code or "").strip().lower() != (tanker or "").strip().lower()):
+            raise HTTPException(409, f"{tanker} acknowledgement does not match the convoy.")
+        pair = (ack.id, sender["transaction_id"], receiver["transaction_id"])
+        if pair not in expected:
+            raise HTTPException(409, "The convoy changed. Refresh and review all tankers.")
+        covered.update(pair[1:])
+        if ack.status != "Closed":
+            pending.append((ack, row))
+
+    if covered != ids or len(rows) != len(request.members):
+        raise HTTPException(409, "Check the convoy for correction holds, duplicate tickets or changed membership.")
+    if not pending:
+        raise HTTPException(409, "This convoy is already closed.")
+
+    now = datetime.now(timezone.utc)
+    actor = get_current_user_label(current_user)
+    remarks = clean_optional_text(request.closure_remarks)
+    for ack, row in pending:
+        sender = row["sender_ticket"]
+        before = {"status": ack.status, "acknowledgement_id": ack.id}
+        ack.status = "Closed"
+        ack.closed_by = actor
+        ack.updated_at = ack.closed_at = now
+        ack.closure_remarks = remarks
+        create_audit_log(
+            db=db, module_name="Tanker Tracking", action="Close Tanker Movement",
+            current_user=current_user, entity_type="TankerReceiptAcknowledgement",
+            entity_id=ack.id, entity_label=f"{convoy} - {ack.tanker_asset_code}",
+            ticket_number=sender["ticket_number"], operation_number=sender["operation_number"],
+            old_status=before["status"], new_status=ack.status, remarks=remarks,
+            request_path="/tanker-tracking/close",
+            details={"before": before, "after": {"status": ack.status, "closed_by": actor,
+                     "closed_at": now.isoformat(), "closure_remarks": remarks},
+                     "convoy_number": convoy, "tanker_count": len(rows),
+                     "comparison": row["quantity_comparison"], "tracking_status_before_close": row["tracking_status"]},
         )
-    sender_transaction = ensure_tanker_acknowledgement_scope(
-        acknowledgement, current_user, db
-    )
-
-    if acknowledgement.status == "Revoked":
-        raise HTTPException(
-            status_code=400,
-            detail="Revoked tanker acknowledgement cannot be closed",
-        )
-
-    if acknowledgement.status == "Closed":
-        raise HTTPException(
-            status_code=400,
-            detail="This tanker movement is already closed",
-        )
-
-    sender_transaction = (
-        db.query(OperationTransaction)
-        .filter(OperationTransaction.id == acknowledgement.sender_transaction_id)
-        .first()
-    )
-
-    if not sender_transaction:
-        raise HTTPException(
-            status_code=404,
-            detail="Sender transaction not found",
-        )
-
-    require_approved_transaction_for_tracking(
-        sender_transaction,
-        "tanker movement closure",
-        db=db,
-    )
-
-    tracking_rows = get_tanker_tracking_rows(
-        db=db,
-        convoy_number=acknowledgement.convoy_number,
-        tanker_asset_code=acknowledgement.tanker_asset_code,
-        current_user=current_user,
-    )
-
-    target_row = None
-
-    for row in tracking_rows:
-        if row.get("acknowledgement_id") == acknowledgement.id:
-            target_row = row
-            break
-
-    if not target_row:
-        raise HTTPException(
-            status_code=400,
-            detail="Unable to find tanker tracking row for this acknowledgement",
-        )
-
-    if not target_row.get("latest_receiver_ticket"):
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot close tanker movement before receiver ticket is Approved",
-        )
-
-    if not target_row.get("quantity_comparison"):
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot close tanker movement before quantity comparison is available",
-        )
-
-    before_data = build_tanker_acknowledgement_audit_snapshot(
-        acknowledgement,
-        db,
-    )
-
-    acknowledgement.status = "Closed"
-    acknowledgement.closed_by = get_current_user_label(current_user)
-    acknowledgement.closed_at = datetime.now(timezone.utc)
-    acknowledgement.closure_remarks = clean_optional_text(request.closure_remarks)
-    acknowledgement.updated_at = datetime.now(timezone.utc)
-
-    flush_or_409(db)
-
-    after_data = build_tanker_acknowledgement_audit_snapshot(
-        acknowledgement,
-        db,
-    )
-
-    create_audit_log(
-        db=db,
-        module_name="Tanker Tracking",
-        action="Close Tanker Movement",
-        current_user=current_user,
-        entity_type="TankerReceiptAcknowledgement",
-        entity_id=acknowledgement.id,
-        entity_label=(
-            f"{acknowledgement.convoy_number} - "
-            f"{acknowledgement.tanker_asset_code or ''}"
-        ),
-        ticket_number=get_transaction_ticket_number(sender_transaction),
-        operation_number=sender_transaction.operation_number,
-        remarks="Tanker movement closed after comparison",
-        request_path="/tanker-tracking/close",
-        details={
-            "before": before_data,
-            "after": after_data,
-            "comparison": target_row.get("quantity_comparison"),
-            "tracking_status_before_close": target_row.get("tracking_status"),
-        },
-    )
-
     commit_or_409(db)
-    db.refresh(acknowledgement)
-
-    return build_tanker_acknowledgement_response(
-        acknowledgement,
-        db,
-    )
+    return {"convoy_number": convoy, "status": "CLOSED", "tanker_count": len(rows),
+            "closed_count": len(pending)}

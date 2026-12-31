@@ -842,6 +842,10 @@ globalThis.fetch = async (input, init = {}) => {
 
   /* Tanker Tracking + FSO Tracking: one shared convoy fixture each, so the
      convoy list / trip tabs and the FSO summary tab render with real rows. */
+  if (path === '/tanker-tracking/close' && method === 'POST') {
+    requestBodies.push({ path, body: JSON.parse(init.body) })
+    return jsonResponse({ status: 'CLOSED', closed_count: 2 })
+  }
   if (path.startsWith('/tanker-tracking')) {
     const ticket = (extra = {}) => ({
       transaction_id: 1, ticket_number: 'TKT-0001', operation_number: 'OP-0001',
@@ -911,6 +915,21 @@ globalThis.fetch = async (input, init = {}) => {
         tracking_status: 'CLOSED', warning_messages: [],
       },
     ]
+    const secondReceipt = { ...receiver, transaction_id: 5, ticket_number: 'TKT-0005' }
+    groups.push({
+      ...groups[0], group_key: 'CNV-2026-001::TNK-003', tanker_asset_code: 'TNK-003',
+      tanker_asset_name: 'Tanker Charlie', acknowledgement_id: 13,
+      sender_ticket: ticket({ transaction_id: 4, ticket_number: 'TKT-0004' }),
+      receiver_tickets: [secondReceipt], latest_receiver_ticket: secondReceipt,
+    })
+    if (path.includes('convoy_number=PENDING-04')) {
+      return jsonResponse({ rows: [{ ...groups[0], convoy_number: 'PENDING-04',
+        tracking_status: 'ACKNOWLEDGED', receiver_tickets: [], latest_receiver_ticket: null,
+        quantity_comparison: null }] })
+    }
+    if (requestBodies.some((item) => item.path === '/tanker-tracking/close')) {
+      groups.forEach((group) => { group.tracking_status = 'CLOSED' })
+    }
     return jsonResponse({
       rows: groups,
       total_groups: groups.length,
@@ -2228,6 +2247,46 @@ try {
         const closeReport = qa('button').find((b) => text(b).includes('Close Report'))
         if (closeReport) click(closeReport)
         await flush(100)
+      }
+      const closeButtons = () => qa('.app-modal-body button').filter((button) => text(button) === 'Close Convoy')
+      check('one close action for the whole convoy', closeButtons().length === 1)
+      if (closeButtons().length) {
+        const searchConvoy = async (number) => {
+          setValue(q('.app-modal-body input[placeholder*="CNV"]'), number)
+          await flush(100)
+          click(qa('.app-modal-body button').find((button) => text(button) === 'Search'))
+          await flush(150)
+        }
+        await searchConvoy('PENDING-04')
+        click(closeButtons()[0])
+        await flush(150)
+        check('missing receiver blocks the whole convoy', text(q('.app-modal-body')).includes('Awaiting approved receiver') &&
+          qa('.app-modal-body button').find((button) => text(button) === 'Confirm Close Convoy')?.disabled)
+        click(qa('.app-modal-body button').find((button) => text(button) === 'Cancel'))
+        await flush(100)
+        await searchConvoy('CNV-2026-001')
+        click(closeButtons()[0])
+        await flush(150)
+        check('both comparisons appear inside the open dialog',
+          qa('.app-modal-body tbody tr').length === 2 && Boolean(q('.app-modal-body #convoy-remarks')))
+        click(qa('.app-modal-body button').find((button) => text(button) === 'Cancel'))
+        await flush(100)
+        check('cancel returns to convoy without closing', closeButtons().length === 1 &&
+          !requestBodies.some((item) => item.path === '/tanker-tracking/close'))
+        click(closeButtons()[0])
+        await flush(100)
+        setValue(q('#convoy-remarks'), 'Both receipts checked')
+        await flush(100)
+        click(qa('.app-modal-body button').find((button) => text(button) === 'Confirm Close Convoy'))
+        await flush(250)
+        const posts = requestBodies.filter((item) => item.path === '/tanker-tracking/close')
+        check('confirmation posts both tankers exactly once', posts.length === 1 &&
+          posts[0].body.convoy_number === 'CNV-2026-001' && posts[0].body.members.length === 2 &&
+          posts[0].body.members[1].receiver_transaction_id === 5 && posts[0].body.closure_remarks === 'Both receipts checked')
+        check('closed convoy leaves Open Trips', !q('.app-modal-body') && !text(q('.main-content tbody')).includes('CNV-2026-001'))
+        click(closedTab)
+        await flush(150)
+        check('closed convoy appears in Closed Trips', text(q('.main-content tbody')).includes('CNV-2026-001'))
       }
     }
 

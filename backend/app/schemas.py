@@ -2386,7 +2386,7 @@ class TankerTrackingTicketResponse(BaseModel):
     gov_bbl: float = 0
     gsv_bbl: float = 0
     bsw_bbl: float = 0
-    nsv_bbl: float = 0
+    nsv_bbl: Optional[float] = None
     lt: float = 0
     mt: float = 0
 
@@ -2485,8 +2485,15 @@ class TankerReceiptAcknowledgementResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class TankerTrackingClosureCreate(BaseModel):
+class TankerClosureMember(BaseModel):
     acknowledgement_id: int
+    sender_transaction_id: int
+    receiver_transaction_id: int
+
+
+class TankerTrackingClosureCreate(BaseModel):
+    convoy_number: str = Field(min_length=1, max_length=80)
+    members: list[TankerClosureMember] = Field(min_length=1)
     closure_remarks: Optional[str] = None
 
 

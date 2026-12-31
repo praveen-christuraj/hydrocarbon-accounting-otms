@@ -26,6 +26,7 @@ const TRIP_TABS = [
 const NO_CONVOY_LABEL = '—'
 
 const formatNumber = (value, decimals = 3) => {
+  if (value == null) return '—'
   const numberValue = Number(value || 0)
 
   return numberValue.toLocaleString(undefined, {
@@ -91,13 +92,15 @@ function buildTankerConvoys(rows = []) {
 
   for (const group of rows) {
     const convoyNumber = String(group.convoyNumber || '').trim() || NO_CONVOY_LABEL
-    if (!byConvoy.has(convoyNumber)) {
-      byConvoy.set(convoyNumber, [])
+    const key = convoyNumber.toLowerCase()
+    if (!byConvoy.has(key)) {
+      byConvoy.set(key, [])
     }
-    byConvoy.get(convoyNumber).push(group)
+    byConvoy.get(key).push(group)
   }
 
-  return Array.from(byConvoy.entries()).map(([convoyNumber, convoyGroups]) => {
+  return Array.from(byConvoy.values()).map((convoyGroups) => {
+    const convoyNumber = String(convoyGroups[0].convoyNumber || '').trim() || NO_CONVOY_LABEL
     const status =
       convoyGroups.every((g) => g.trackingStatus === 'CLOSED')
         ? 'CLOSED'
@@ -192,16 +195,15 @@ function TankerTracking({
       ),
     )
 
-  const canManage = isAdminBootstrap || hasPermission('Create Operation Entry')
+  const canClose = isAdminBootstrap || hasPermission('Close Tanker Movement')
 
   const canAcknowledgeReceipt =
     isAdminBootstrap ||
-    canManage ||
     hasPermission('Acknowledge Shipment Receipt') ||
     hasPermission('Edit Tanker Tracking')
 
   const canCreateReceivingTicket =
-    isAdminBootstrap || canManage || hasPermission('Create Receiving Ticket')
+    isAdminBootstrap || hasPermission('Create Operation Entry') || hasPermission('Create Receiving Ticket')
 
   const [report, setReport] = useState(null)
   const [tripTab, setTripTab] = useState('OPEN')
@@ -219,8 +221,7 @@ function TankerTracking({
   // Convoy comparison print
   const [convoyPrintOpen, setConvoyPrintOpen] = useState(false)
 
-  // Action panels (acknowledge / revoke / close), opened from the convoy
-  // detail, one tanker at a time - same state shape as before.
+  // Receipt actions target one tanker. Closure covers the selected convoy.
   const [ackGroup, setAckGroup] = useState(null)
   const [ackForm, setAckForm] = useState({
     receiverLocationCode: '',
@@ -228,15 +229,13 @@ function TankerTracking({
   })
   const [revokeGroup, setRevokeGroup] = useState(null)
   const [revokeRemarks, setRevokeRemarks] = useState('')
-  const [closeGroup, setCloseGroup] = useState(null)
+  const [closing, setClosing] = useState(false)
   const [closureRemarks, setClosureRemarks] = useState('')
 
   // Action feedback: little pop-up (toast) + inline message near the action
   // area (owner rule 8).
   const feedback = useActionFeedback()
   const { notifySuccess, notifyError, clearSuccess, clearError } = feedback
-  const [confirmRevokeGroup, setConfirmRevokeGroup] = useState(null)
-  const [confirmCloseGroup, setConfirmCloseGroup] = useState(null)
 
   // Print MTR for a single tanker group
   const [printGroup, setPrintGroup] = useState(null)
@@ -309,6 +308,9 @@ function TankerTracking({
       const data = await getTankerTracking({}, signal)
       if (signal?.aborted) return
       setReport(data)
+      setSelectedConvoy((current) => current
+        ? buildTankerConvoys(data.rows).find((item) => item.convoyNumber === current.convoyNumber) || null
+        : null)
       return data
     } catch (error) {
       if (!signal?.aborted) notifyError(error.message || 'Unable to load Tanker Tracking')
@@ -379,13 +381,16 @@ function TankerTracking({
     logUiAction('Tanker Tracking', 'Open Convoy', { convoyNumber: clean })
     setConvoyNumber(clean)
     setConvoyError('')
-    const found = choices.find((c) => c.convoyNumber === clean)
+    const found = choices.find((c) => c.convoyNumber.toLowerCase() === clean.toLowerCase())
     setSelectedConvoy(found || null)
     setConvoyDetailOpen(true)
     if (!found) notifyError(`Convoy ${clean} not found`)
   }
 
   const closeConvoyDetail = () => {
+    closeAcknowledgePanel()
+    closeRevokePanel()
+    closeClosePanel()
     setConvoyDetailOpen(false)
     setSelectedConvoy(null)
     setConvoyNumber('')
@@ -455,7 +460,7 @@ function TankerTracking({
 
   // -------------------------------------------------------------------------
   // Tanker group actions (acknowledge / revoke / close / receiver entry).
-  // These panels are rendered at page level and opened from the convoy detail.
+  // Receipt and closure forms share the current convoy dialog.
   // -------------------------------------------------------------------------
 
   const openAcknowledgePanel = (row) => {
@@ -464,6 +469,8 @@ function TankerTracking({
       return
     }
 
+    clearError()
+    logUiAction('Tanker Tracking', 'Review receipt', { group: row.groupKey })
     setAckGroup(row)
     setAckForm({
       // Clubbed Sender / Receiver: the tanker is received at the Receiver of
@@ -488,7 +495,7 @@ function TankerTracking({
   }
 
   const handleAcknowledge = async () => {
-    if (!canManage) {
+    if (!canAcknowledgeReceipt) {
       notifyError('You do not have permission to acknowledge tanker receipt')
       return
     }
@@ -528,6 +535,8 @@ function TankerTracking({
       return
     }
 
+    clearError()
+    logUiAction('Tanker Tracking', 'Review revocation', { group: row.groupKey })
     setRevokeGroup(row)
     setRevokeRemarks('')
   }
@@ -538,9 +547,8 @@ function TankerTracking({
   }
 
   const confirmRevokeAction = async () => {
-    const group = confirmRevokeGroup
-    setConfirmRevokeGroup(null)
-    if (!canManage) {
+    const group = revokeGroup
+    if (!canAcknowledgeReceipt) {
       notifyError('You do not have permission to revoke acknowledgement')
       return
     }
@@ -565,51 +573,42 @@ function TankerTracking({
     }
   }
 
-  const openClosePanel = (row) => {
-    if (!row.acknowledgementId) {
-      notifyError('Acknowledgement ID is missing. Cannot close this movement.')
-      return
-    }
+  const closureIssue = (group) => {
+    if (!group.convoyNumber) return 'Missing convoy number'
+    if (!group.senderTicket) return 'Missing sender'
+    if (!group.acknowledgementId) return 'Acknowledge receipt first'
+    if (!group.latestReceiverTicket) return 'Awaiting approved receiver'
+    if (group.receiverTickets.length !== 1) return 'Check duplicate receipts'
+    if (group.senderTicket.nsvBbl == null || group.latestReceiverTicket.nsvBbl == null) return 'Missing NSV'
+    if (!group.quantityComparison) return 'Missing comparison'
+    return ''
+  }
 
-    if (!row.latestReceiverTicket || !row.quantityComparison) {
-      notifyError(
-        'Movement can be closed only after receiver ticket is Approved and comparison is available.',
-      )
-      return
-    }
-
-    setCloseGroup(row)
+  const openClosePanel = () => {
+    clearError()
+    logUiAction('Tanker Tracking', 'Review convoy closure', { convoyNumber: selectedConvoy.convoyNumber })
     setClosureRemarks('')
+    setClosing(true)
   }
 
   const closeClosePanel = () => {
-    setCloseGroup(null)
+    setClosing(false)
     setClosureRemarks('')
+    clearError()
   }
 
   const confirmCloseAction = async () => {
-    const group = confirmCloseGroup
-    setConfirmCloseGroup(null)
-    if (!canManage) {
-      notifyError('You do not have permission to close tanker movement')
-      return
-    }
-    if (!group?.acknowledgementId) return
-
+    if (loading || !canClose || !selectedConvoy || selectedConvoy.groups.some(closureIssue)) return
+    const { convoyNumber, groups } = selectedConvoy
     try {
       setLoading(true)
-
-      await closeTankerMovement({
-        acknowledgementId: group.acknowledgementId,
-        closureRemarks,
-      })
-
-      notifySuccess('Tanker movement closed successfully')
-
-      closeClosePanel()
+      logUiAction('Tanker Tracking', 'Close convoy', { convoyNumber, tankerCount: groups.length })
+      await closeTankerMovement({ convoyNumber, groups, closureRemarks })
+      closeConvoyDetail()
+      notifySuccess(`Convoy ${convoyNumber} closed. All ${groups.length} tankers are in Closed Trips.`)
       await loadTracking()
     } catch (error) {
-      notifyError(error.message || 'Unable to close tanker movement')
+      notifyError(error.message || 'Unable to close convoy')
     } finally {
       setLoading(false)
     }
@@ -779,33 +778,6 @@ function TankerTracking({
   return (
     <div>
       <div className="screen-only">
-      {confirmRevokeGroup && (
-        <div className="confirm-overlay">
-          <div className="confirm-dialog">
-            <p>
-              Revoke acknowledgement for convoy {confirmRevokeGroup.convoyNumber}?
-            </p>
-            <div className="confirm-actions">
-              <button onClick={confirmRevokeAction}>Yes</button>
-              <button onClick={() => setConfirmRevokeGroup(null)}>Cancel</button>
-            </div>
-          </div>
-        </div>
-      )}
-      {confirmCloseGroup && (
-        <div className="confirm-overlay">
-          <div className="confirm-dialog">
-            <p>
-              Close tanker movement for convoy {confirmCloseGroup.convoyNumber}?
-            </p>
-            <div className="confirm-actions">
-              <button onClick={confirmCloseAction}>Yes</button>
-              <button onClick={() => setConfirmCloseGroup(null)}>Cancel</button>
-            </div>
-          </div>
-        </div>
-      )}
-
       <div className="page-title">
         <div>
           <h2>Tanker Tracking</h2>
@@ -826,14 +798,6 @@ function TankerTracking({
         transactions. Draft or Submitted tickets will not move to receiver
         acknowledgement or comparison.
       </div>
-
-      {!canManage && (
-        <div className="info-box no-print">
-          You have view-only access. Assign <strong>Create Operation Entry</strong> to
-          acknowledge receipts, revoke acknowledgements, create receiver entries, or
-          close tanker movements.
-        </div>
-      )}
 
       {/* Tanker trips: Open / Closed tabs with the standard filter bar */}
       <div className="section-title">
@@ -952,11 +916,21 @@ function TankerTracking({
       {/* Convoy Detail */}
       <Modal
         open={convoyDetailOpen}
-        title="Convoy Detail"
-        description="Search a convoy number, or open a convoy from the list above."
-        onClose={closeConvoyDetail}
+        title={closing ? 'Close Convoy' : ackGroup ? 'Receipt' : revokeGroup ? 'Revoke Receipt' : 'Convoy Detail'}
+        description={closing ? 'Review all tanker comparisons before closing this convoy.' : undefined}
+        onClose={() => {
+          if (loading) return
+          if (closing) closeClosePanel()
+          else if (ackGroup) closeAcknowledgePanel()
+          else if (revokeGroup) closeRevokePanel()
+          else closeConvoyDetail()
+        }}
         size="xl"
       >
+      {(closing || ackGroup || revokeGroup) && (
+        <AlertMessage tone="error" message={feedback.errorMsg} onDismiss={clearError} />
+      )}
+      {!closing && !ackGroup && !revokeGroup && <>
       <form onSubmit={handleSearchConvoy}>
         <div>
           <label>Convoy Number</label>
@@ -1018,6 +992,12 @@ function TankerTracking({
                 Print Convoy Comparison
               </button>
 
+              {selectedConvoy.status !== 'CLOSED' && (
+                <button type="button" onClick={openClosePanel} disabled={loading || !canClose}
+                  title={canClose ? 'Review all tankers in this convoy' : 'Close Tanker Movement permission required'}>
+                  Close Convoy
+                </button>
+              )}
               {selectedConvoy.status === 'CLOSED' && (
                 <button
                   type="button"
@@ -1040,7 +1020,7 @@ function TankerTracking({
           {selectedConvoy.groups.map((g) => {
             const acked = g.trackingStatus === 'ACKNOWLEDGED'
             const closed = g.trackingStatus === 'CLOSED'
-            const pending = g.trackingStatus === 'PENDING_RECEIPT'
+            const pending = !closed && !g.acknowledgementId
 
             return (
               <div key={g.groupKey} className="full-width-field">
@@ -1069,23 +1049,6 @@ function TankerTracking({
                         Print MTR
                       </button>
                     )}
-
-                    {g.quantityComparison &&
-                      g.acknowledgementId &&
-                      g.trackingStatus !== 'CLOSED' && (
-                        <button
-                          type="button"
-                          onClick={() => openClosePanel(g)}
-                          disabled={loading || !canManage}
-                          title={
-                            !canManage
-                              ? 'You do not have permission to close tanker movement'
-                              : ''
-                          }
-                        >
-                          Close Movement
-                        </button>
-                      )}
 
                     {pending && g.senderTicket && (
                       <button
@@ -1167,33 +1130,7 @@ function TankerTracking({
             )
           })}
         </>)}
-      </Modal>
-      </div>
-
-      {printGroup && (
-        <div className="print-only">
-          <TankerMtrComparisonReport group={printGroup} />
-        </div>
-      )}
-
-      {/* .printable-report hides itself on screen and prints on its own, so
-          the close control stays reachable next to it (same pattern as Barge
-          Tracking's convoy comparison). */}
-      {convoyPrintOpen && (
-        <>
-          <TankerConvoyComparisonReport
-            convoyNumber={selectedConvoy?.convoyNumber || convoyNumber}
-            groups={selectedConvoy?.groups || []}
-            generatedBy={loggedInUser?.fullName || loggedInUser?.username || ''}
-          />
-          <div className="no-print" style={{ marginTop: 10 }}>
-            <button type="button" onClick={closeConvoyComparisonReport}>
-              Close Report
-            </button>
-          </div>
-        </>
-      )}
-
+      </>}
       {ackGroup && (
         <div className="report-detail-panel no-print">
           <div className="report-detail-header">
@@ -1366,112 +1303,68 @@ function TankerTracking({
         </div>
       )}
 
-      {closeGroup && (
-        <div className="report-detail-panel no-print">
-          <div className="report-detail-header">
-            <div>
-              <h3>Close Tanker Movement</h3>
-              <p>
-                Convoy {closeGroup.convoyNumber} /{' '}
-                {closeGroup.tankerAssetName || closeGroup.tankerAssetCode}
-              </p>
-            </div>
-
-            <button type="button" onClick={closeClosePanel}>
-              Close
-            </button>
-          </div>
-
-          <div className="info-box">
-            Closing confirms that sender and receiver comparison has been
-            reviewed. This does not modify sender or receiver tickets.
-          </div>
-
-          {closeGroup.quantityComparison && (
-            <table className="comparison-table">
-              <thead>
-                <tr>
-                  <th>Parameter</th>
-                  <th className="number-cell">Sender</th>
-                  <th className="number-cell">Receiver</th>
-                  <th className="number-cell">Variance</th>
-                  <th className="number-cell">Variance %</th>
-                </tr>
-              </thead>
-
+      {closing && selectedConvoy && (
+        <>
+          <h3>{selectedConvoy.convoyNumber} · {selectedConvoy.tankerCount} tankers</h3>
+          <div className="table-wrapper">
+            <table>
+              <thead><tr><th>Tanker</th><th>Sender NSV (bbl)</th><th>Receiver NSV (bbl)</th><th>Variance (bbl)</th><th>Status</th></tr></thead>
               <tbody>
-                <tr>
-                  <td>NSV</td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.senderNsvBbl)} bbl
-                  </td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.receiverNsvBbl)} bbl
-                  </td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.nsvVarianceBbl)} bbl
-                  </td>
-                  <td className="number-cell">-</td>
-                </tr>
-
-                <tr>
-                  <td>LT</td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.senderLt)}
-                  </td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.receiverLt)}
-                  </td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.ltVariance)}
-                  </td>
-                  <td className="number-cell">-</td>
-                </tr>
-
-                <tr>
-                  <td>MT</td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.senderMt)}
-                  </td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.receiverMt)}
-                  </td>
-                  <td className="number-cell">
-                    {formatNumber(closeGroup.quantityComparison.mtVariance)}
-                  </td>
-                  <td className="number-cell">-</td>
-                </tr>
+                {selectedConvoy.groups.map((group) => {
+                  const comparison = group.quantityComparison
+                  return (
+                    <tr key={group.groupKey}>
+                      <td>{tankerLabel(group)}</td>
+                      <td>{comparison ? formatNumber(comparison.senderNsvBbl) : '—'}</td>
+                      <td>{comparison ? formatNumber(comparison.receiverNsvBbl) : '—'}</td>
+                      <td>{comparison ? formatNumber(comparison.nsvVarianceBbl) : '—'}</td>
+                      <td>{closureIssue(group) || statusLabelMap[group.trackingStatus] || group.trackingStatus}</td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
-          )}
-
-          <div className="operation-entry-subgrid">
-            <div className="full-width-field">
-              <label>Closure / Settlement Remarks</label>
-              <textarea
-                rows="4"
-                value={closureRemarks}
-                onChange={(e) => setClosureRemarks(e.target.value)}
-                placeholder="Example: Variance reviewed and accepted within operational tolerance."
-              />
-            </div>
           </div>
-
+          {selectedConvoy.groups.some(closureIssue) && <p role="alert">Resolve the outstanding receipts and comparisons before closing this convoy.</p>}
+          <label htmlFor="convoy-remarks">Closure / Settlement Remarks</label>
+          <textarea id="convoy-remarks" rows={4} disabled={loading} value={closureRemarks}
+            onChange={(event) => setClosureRemarks(event.target.value)} />
           <div className="form-actions">
-            <button
-              type="button"
-              onClick={confirmCloseAction}
-              disabled={loading}
-            >
-              {loading ? 'Closing...' : 'Confirm Close Movement'}
+            <button type="button" onClick={confirmCloseAction}
+              disabled={loading || selectedConvoy.groups.some(closureIssue)}>
+              {loading ? 'Closing...' : 'Confirm Close Convoy'}
             </button>
-
-            <button type="button" onClick={closeClosePanel} disabled={loading}>
-              Cancel
-            </button>
+            <button type="button" onClick={closeClosePanel} disabled={loading}>Cancel</button>
           </div>
+        </>
+      )}
+      </Modal>
+      </div>
+
+      {printGroup && (
+        <div className="print-only">
+          <TankerMtrComparisonReport group={printGroup} />
         </div>
       )}
+
+      {/* .printable-report hides itself on screen and prints on its own, so
+          the close control stays reachable next to it (same pattern as Barge
+          Tracking's convoy comparison). */}
+      {convoyPrintOpen && (
+        <>
+          <TankerConvoyComparisonReport
+            convoyNumber={selectedConvoy?.convoyNumber || convoyNumber}
+            groups={selectedConvoy?.groups || []}
+            generatedBy={loggedInUser?.fullName || loggedInUser?.username || ''}
+          />
+          <div className="no-print" style={{ marginTop: 10 }}>
+            <button type="button" onClick={closeConvoyComparisonReport}>
+              Close Report
+            </button>
+          </div>
+        </>
+      )}
+
     </div>
   )
 }
