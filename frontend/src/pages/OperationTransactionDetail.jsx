@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { HistoricalReview } from '../components/HistoricalCorrections'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   createOperationTransactionCorrectionRequest,
@@ -1865,6 +1866,11 @@ function PrintableMultiTankReport({
 
 function OperationTransactionDetail({ loggedInUser }) {
   const { transactionId } = useParams()
+  // Keep requests, decisions and unsent remarks tied to one ticket.
+  return <TicketDetail key={transactionId} transactionId={transactionId} loggedInUser={loggedInUser} />
+}
+
+function TicketDetail({ transactionId, loggedInUser }) {
   const navigate = useNavigate()
 
   // Global print-profile selection (prompted by every Print button) is the
@@ -1876,6 +1882,7 @@ function OperationTransactionDetail({ loggedInUser }) {
   const [transaction, setTransaction] = useState(null)
   const [statusHistory, setStatusHistory] = useState([])
   const [correctionRequests, setCorrectionRequests] = useState([])
+  const [historyState, setHistoryState] = useState('loading')
   const [loading, setLoading] = useState(false)
   const [statusLoading, setStatusLoading] = useState(false)
   const [correctionLoading, setCorrectionLoading] = useState(false)
@@ -1971,7 +1978,7 @@ function OperationTransactionDetail({ loggedInUser }) {
 
   const hasPrintablePayload = Boolean(tankPayload || multiTankPayload)
   
-  const loadTransactionDetail = async () => {
+  const loadTransactionDetail = useCallback(async () => {
     try {
       setLoading(true)
       const data = await getOperationTransactionDetail(transactionId)
@@ -1981,31 +1988,35 @@ function OperationTransactionDetail({ loggedInUser }) {
     } finally {
       setLoading(false)
     }
-  }
+  }, [transactionId, notifyError])
 
-  const loadStatusHistory = async () => {
+  const loadStatusHistory = useCallback(async () => {
     try {
       const data = await getOperationTransactionStatusHistory(transactionId)
       setStatusHistory(data)
     } catch (error) {
       notifyError(error.message)
     }
-  }
-
-  const loadCorrectionRequests = async () => {
-    try {
-      const data = await getOperationTransactionCorrectionRequests(transactionId)
-      setCorrectionRequests(data || [])
-    } catch (error) {
-      setCorrectionRequests([])
-    }
-  }
+  }, [transactionId, notifyError])
 
   useEffect(() => {
-    loadTransactionDetail()
-    loadStatusHistory()
-    loadCorrectionRequests()
-  }, [transactionId])
+    let active = true
+    const timer = setTimeout(() => {
+      loadTransactionDetail()
+      loadStatusHistory()
+      getOperationTransactionCorrectionRequests(transactionId).then((data) => {
+        if (!active) return
+        setCorrectionRequests(data || [])
+        setHistoryState('ready')
+      }).catch(() => {
+        if (active) setHistoryState('unavailable')
+      })
+    }, 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [transactionId, loadTransactionDetail, loadStatusHistory])
 
   useEffect(() => {
     const loadWorkflowChecks = async () => {
@@ -2339,23 +2350,28 @@ function OperationTransactionDetail({ loggedInUser }) {
   }
 
   const pendingCorrectionRequest = correctionRequests.find((request) => {
-    return request.status === 'Pending Admin Review'
+    return Number(request.transaction_id) === Number(transaction?.id) &&
+      ['Pending Admin Review', 'Historical Pending', 'Historical Approved'].includes(request.status)
   })
 
-  const latestApprovalTime = statusHistory
-    .filter((item) => item.newStatus === 'Approved' && item.changedAt)
-    .map((item) => new Date(item.changedAt))
-    .filter((item) => !Number.isNaN(item.getTime()))
-    .sort((left, right) => right.getTime() - left.getTime())[0]
-
-  const approvedCorrectionDeadline = latestApprovalTime
-    ? new Date(latestApprovalTime.getTime() + 24 * 60 * 60 * 1000)
+  const approvedCorrectionDeadline = transaction?.correctionDeadline
+    ? new Date(transaction.correctionDeadline)
     : null
+  const historical = transaction?.correctionWindowExpired === true
+  const canRequestCorrection = historyState === 'ready' && transaction?.correctionOriginInScope !== false && (
+    historical ? hasPermission('Request Historical Ticket Correction') : canRequestApprovedCorrection
+  )
+  const canReviewHistorical = pendingCorrectionRequest?.status === 'Historical Pending' &&
+    transaction?.correctionOriginInScope !== false &&
+    hasPermission('Review Historical Ticket Correction') &&
+    Number(pendingCorrectionRequest.requested_by_user_id) !== Number(loggedInUser?.id)
 
-  const approvedCorrectionExpired =
-    transaction?.status === 'Approved' &&
-    approvedCorrectionDeadline &&
-    new Date() > approvedCorrectionDeadline
+  const onReviewed = (result) => {
+    setCorrectionRequests((rows) => rows.map((row) => row.id === result.id ? result : row))
+    notifySuccess(result.status === 'Historical Approved'
+      ? 'Review approved. The ticket remains locked pending accounting checks.'
+      : 'Historical request rejected. The approved ticket is unchanged.')
+  }
 
   const handleCorrectionFormChange = (fieldName, value) => {
     setCorrectionForm((current) => ({
@@ -2371,13 +2387,8 @@ function OperationTransactionDetail({ loggedInUser }) {
       return
     }
 
-    if (!canRequestApprovedCorrection) {
-      notifyError('You need approval access to request approved transaction correction.')
-      return
-    }
-
-    if (approvedCorrectionExpired) {
-      notifyError('Approved transaction correction window expired after 24 hours.')
+    if (!canRequestCorrection || pendingCorrectionRequest) {
+      notifyError('Correction unavailable. Refresh the ticket to check its current status.')
       return
     }
 
@@ -2388,17 +2399,23 @@ function OperationTransactionDetail({ loggedInUser }) {
 
     try {
       setCorrectionLoading(true)
-      await createOperationTransactionCorrectionRequest(transaction.id, correctionForm)
-      await loadCorrectionRequests()
+      const created = await createOperationTransactionCorrectionRequest(transaction.id, {
+        ...correctionForm, historical,
+      })
+      setCorrectionRequests((rows) => [created, ...rows.filter((row) => row.id !== created.id)])
       setShowCorrectionForm(false)
       setCorrectionForm({
         requestType: 'Data Correction',
         suggestedAction: 'Reopen for Edit',
         reason: '',
       })
-      notifySuccess('Approved transaction correction request sent to admin.')
+      notifySuccess(historical
+        ? 'Historical request submitted for independent review. No balances have changed.'
+        : 'Approved transaction correction request sent to admin.')
     } catch (error) {
       notifyError(error.message)
+      // The 24-hour window may have ended while the user was reading.
+      if (!historical) await loadTransactionDetail()
     } finally {
       setCorrectionLoading(false)
     }
@@ -2534,31 +2551,35 @@ function OperationTransactionDetail({ loggedInUser }) {
     }
 
     if (transaction.status === 'Approved') {
-      if (approvedCorrectionExpired) {
-        return renderDisabledMessage(
-          'Approved ticket correction window expired after 24 hours. No further correction action allowed.'
-        )
+      if (historyState !== 'ready') {
+        return renderDisabledMessage(historyState === 'loading'
+          ? 'Checking correction history…'
+          : 'Correction history unavailable. Check your origin access or refresh the ticket.')
       }
-
-      if (!canRequestApprovedCorrection) {
-        return renderDisabledMessage(
-          'Approved ticket is locked. Approval access is required to request correction.'
-        )
-      }
-
       if (pendingCorrectionRequest) {
-        return renderDisabledMessage(
-          `Correction request ${pendingCorrectionRequest.request_number} is pending admin review.`
-        )
+        const message = pendingCorrectionRequest.status === 'Historical Approved'
+          ? 'approved for accounting checks. This ticket remains locked and no balances have changed.'
+          : 'pending independent review.'
+        return renderDisabledMessage(`Correction ${pendingCorrectionRequest.request_number} is ${message}`)
+      }
+      if (!canRequestCorrection) {
+        return renderDisabledMessage(transaction.correctionOriginInScope === false
+          ? 'Only users assigned to the origin can request a correction.'
+          : historical
+            ? 'The 24-hour window has closed. Historical correction permission is required.'
+            : 'Approved ticket is locked. Correction permission is required.')
       }
 
       return (
         <button
           type="button"
-          onClick={() => setShowCorrectionForm((current) => !current)}
+          onClick={() => {
+            logUiAction('Operation Transaction Detail', 'Toggle correction form', { transactionId, historical })
+            setShowCorrectionForm((current) => !current)
+          }}
           disabled={statusLoading || correctionLoading}
         >
-          Mark Approved Ticket for Correction
+          {historical ? 'Request Historical Correction' : 'Mark Approved Ticket for Correction'}
         </button>
       )
     }
@@ -2970,19 +2991,23 @@ function OperationTransactionDetail({ loggedInUser }) {
           <div className="muted-table-text" style={{ marginTop: 8 }}>
             Correction window:{' '}
             {approvedCorrectionDeadline
-              ? `open until ${approvedCorrectionDeadline.toLocaleString()}`
+              ? `${historical ? 'closed on' : 'open until'} ${approvedCorrectionDeadline.toLocaleString()}`
               : 'approval time not available'}
           </div>
         )}
       </div>
 
-      {showCorrectionForm && transaction.status === 'Approved' && (
+      {canReviewHistorical && (
+        <HistoricalReview key={pendingCorrectionRequest.id} request={pendingCorrectionRequest} onReviewed={onReviewed} />
+      )}
+
+      {showCorrectionForm && canRequestCorrection && !pendingCorrectionRequest && transaction.status === 'Approved' && (
         <div className="info-box">
-          <strong>Approved Transaction Correction Request</strong>
+          <strong>{historical ? 'Historical correction request' : 'Approved Transaction Correction Request'}</strong>
           <p>
-            This does not edit the approved ticket. It creates an admin revoke
-            task so approval can be safely revoked and the ticket can return to
-            the normal submitted review flow.
+            {historical
+              ? 'Describe the original and proposed values, and why they need to change. Independent approval is required. The ticket and stock remain unchanged until accounting checks are available.'
+              : 'This creates an admin revoke task so the ticket can return to the normal submitted review flow.'}
           </p>
 
           <div className="filter-panel">
@@ -3040,7 +3065,7 @@ function OperationTransactionDetail({ loggedInUser }) {
               onClick={submitCorrectionRequest}
               disabled={correctionLoading}
             >
-              {correctionLoading ? 'Sending...' : 'Send to Admin'}
+              {correctionLoading ? 'Sending...' : historical ? 'Send for review' : 'Send to Admin'}
             </button>
             <button
               type="button"
@@ -3056,7 +3081,7 @@ function OperationTransactionDetail({ loggedInUser }) {
       <div className="section-title">
         <h3>Correction / Revoke Requests</h3>
         <p>
-          Approved-ticket correction requests and admin revoke decisions for
+          Correction requests, historical reviews and admin revoke decisions for
           this transaction.
         </p>
       </div>
@@ -3078,7 +3103,8 @@ function OperationTransactionDetail({ loggedInUser }) {
           {correctionRequests.length === 0 ? (
             <tr>
               <td colSpan="8" className="empty-table">
-                No correction requests found for this transaction.
+                {historyState === 'ready' ? 'No correction requests found for this transaction.'
+                  : historyState === 'loading' ? 'Loading correction history…' : 'Correction history unavailable.'}
               </td>
             </tr>
           ) : (
@@ -3102,7 +3128,11 @@ function OperationTransactionDetail({ loggedInUser }) {
                     ? new Date(request.requested_at).toLocaleString()
                     : '-'}
                 </td>
-                <td>{request.admin_action || '-'}</td>
+                <td>
+                  {request.admin_action || '-'}
+                  {request.admin_user_id && <div>Reviewer #{request.admin_user_id}</div>}
+                  {request.admin_action_at && <div>{new Date(request.admin_action_at).toLocaleString()}</div>}
+                </td>
                 <td>
                   <strong>{request.reason}</strong>
                   {request.admin_remarks && (

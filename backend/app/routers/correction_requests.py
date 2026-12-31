@@ -1,4 +1,6 @@
-from datetime import datetime
+from datetime import datetime, timezone
+from uuid import uuid4
+from sqlalchemy import func
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,7 @@ from app.models import (
 )
 from app.schemas import (
     ApprovedTransactionCorrectionRequestCreate,
+    HistoricalCorrectionDecision,
     ApprovedTransactionCorrectionRequestResponse,
 )
 from app.dependencies.auth import get_current_user_from_token
@@ -19,8 +22,8 @@ from app.dependencies.permissions import (
     ensure_location_in_user_scope,
     require_user_permission,
     user_has_permission,
-    get_role_ids_with_permission,
-    user_can_act_on_operation_task,
+    get_user_location_codes,
+    user_has_location_access,
 )
 from app.services.audit_service import create_audit_log
 from app.utils.helpers import (
@@ -37,10 +40,18 @@ from app.services.transaction_helpers import (
     build_correction_request_response,
     create_approved_transaction_revoke_task,
     ensure_approved_correction_window_open,
-    get_latest_transaction_approval_time,
+    correction_deadline,
 )
 
 router = APIRouter(prefix="/operation-transactions", tags=["Correction Requests"])
+
+
+# Only the standard pending status activates stock holds and revoke tasks.
+HIST_PENDING = "Historical Pending"
+HIST_APPROVED = "Historical Approved"
+HIST_REJECTED = "Historical Rejected"
+HIST_REQUEST = "Request Historical Ticket Correction"
+HIST_REVIEW = "Review Historical Ticket Correction"
 
 
 def generate_correction_request_number(db: Session):
@@ -173,7 +184,10 @@ def create_approved_transaction_correction_request(
     current_user: User = Depends(get_current_user_from_token),
     db: Session = Depends(get_db),
 ):
-    if not (
+    if request.historical:
+        require_user_permission(current_user, "View Operation Transaction", db)
+        require_user_permission(current_user, HIST_REQUEST, db)
+    elif not (
         user_has_permission(current_user, "Request Approved Transaction Correction", db)
         or user_has_permission(current_user, "Approve Operation Transaction", db)
     ):
@@ -185,17 +199,27 @@ def create_approved_transaction_correction_request(
     transaction = (
         db.query(OperationTransaction)
         .filter(OperationTransaction.id == transaction_id)
+        .with_for_update()
         .first()
     )
     if not transaction:
         raise HTTPException(status_code=404, detail="Operation transaction not found")
-    ensure_location_in_user_scope(current_user, db, transaction.origin_location_code, "Origin location")
+    if request.historical:
+        if not user_has_location_access(current_user, db, transaction.origin_location_code):
+            raise HTTPException(status_code=403, detail="Origin location is outside your scope")
+    else:
+        ensure_location_in_user_scope(current_user, db, transaction.origin_location_code, "Origin location")
     if transaction.status != APPROVED_TRANSACTION_STATUS:
         raise HTTPException(
             status_code=400,
             detail="Only Approved transactions can be marked for correction",
         )
-    ensure_approved_correction_window_open(db, transaction)
+    if request.historical:
+        deadline = correction_deadline(db, transaction)
+        if datetime.now(timezone.utc) <= deadline:
+            raise HTTPException(status_code=409, detail="Use the standard correction window for this ticket")
+    else:
+        ensure_approved_correction_window_open(db, transaction)
 
     request_type = clean_optional_text(request.request_type)
     suggested_action = clean_optional_text(request.suggested_action)
@@ -207,35 +231,57 @@ def create_approved_transaction_correction_request(
     if not reason:
         raise HTTPException(status_code=400, detail="Reason is required")
 
+    if len(request_type) > 80 or len(suggested_action) > 80:
+        raise HTTPException(status_code=422, detail="Correction type and action are limited to 80 characters")
+
     existing = (
         db.query(ApprovedTransactionCorrectionRequest)
         .filter(
             ApprovedTransactionCorrectionRequest.transaction_id == transaction.id,
-            ApprovedTransactionCorrectionRequest.status == "Pending Admin Review",
+            ApprovedTransactionCorrectionRequest.status.in_(
+                ["Pending Admin Review", HIST_PENDING, HIST_APPROVED]
+            ),
         )
         .first()
     )
     if existing:
         raise HTTPException(
             status_code=400,
-            detail="A pending correction request already exists for this approved transaction",
+            detail="A correction request is already pending review or awaiting accounting checks",
         )
 
     correction_request = ApprovedTransactionCorrectionRequest(
-        request_number=generate_correction_request_number(db),
+        request_number=f"HIST-{uuid4().hex}" if request.historical else generate_correction_request_number(db),
         transaction_id=transaction.id,
         ticket_number=get_transaction_ticket_number(transaction),
         operation_number=transaction.operation_number,
         request_type=request_type,
         suggested_action=suggested_action,
         reason=reason,
-        status="Pending Admin Review",
+        status=HIST_PENDING if request.historical else "Pending Admin Review",
         requested_by_user_id=current_user.id,
         requested_by_display=get_current_user_display_name(current_user),
-        requested_at=datetime.now(),
+        requested_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
     db.add(correction_request)
     db.flush()
+
+    if request.historical:
+        create_audit_log(
+            db=db, current_user=current_user, module_name="Operation Transaction Correction",
+            action=HIST_REQUEST, entity_type="ApprovedTransactionCorrectionRequest",
+            entity_id=correction_request.id, entity_label=correction_request.request_number,
+            ticket_number=correction_request.ticket_number, operation_number=transaction.operation_number,
+            new_status=HIST_PENDING, remarks=reason,
+            request_path=f"/operation-transactions/{transaction_id}/correction-requests",
+            details={"transaction_id": transaction.id, "requester_id": current_user.id,
+                     "request_type": request_type, "suggested_action": suggested_action,
+                     "correction_deadline": deadline, "ticket_updated_at": transaction.updated_at,
+                     "ticket_status": transaction.status, "applied": False},
+        )
+        db.commit()
+        db.refresh(correction_request)
+        return build_correction_request_response(correction_request)
 
     task = create_approved_transaction_revoke_task(
         db=db,
@@ -347,3 +393,96 @@ def get_transaction_correction_requests(
         .all()
     )
     return [build_correction_request_response(row) for row in rows]
+
+
+@router.get("/historical-corrections/pending")
+def pending_historical_corrections(
+    page: int = 1,
+    current_user: User = Depends(get_current_user_from_token),
+    db: Session = Depends(get_db),
+):
+    require_user_permission(current_user, "View Operation Transaction", db)
+    require_user_permission(current_user, HIST_REVIEW, db)
+    request = ApprovedTransactionCorrectionRequest
+    query = (
+        db.query(request, OperationTransaction.origin_location_code)
+        .join(OperationTransaction, OperationTransaction.id == request.transaction_id)
+        .filter(request.status == HIST_PENDING, request.requested_by_user_id != current_user.id)
+    )
+    allowed = get_user_location_codes(current_user, db)
+    if allowed is not None:
+        query = query.filter(func.lower(func.trim(OperationTransaction.origin_location_code)).in_(allowed))
+
+    size = 20
+    rows = query.order_by(request.id).offset((max(page, 1) - 1) * size).limit(size + 1).all()
+    return {
+        "has_more": len(rows) > size,
+        "rows": [
+            {"request_number": row.request_number, "transaction_id": row.transaction_id,
+             "ticket_number": row.ticket_number, "location_code": location,
+             "request_type": row.request_type, "requested_by_display": row.requested_by_display}
+            for row, location in rows[:size]
+        ],
+    }
+
+
+@router.post(
+    "/{transaction_id}/historical-corrections/{request_id}/decision",
+    response_model=ApprovedTransactionCorrectionRequestResponse,
+)
+def decide_historical_correction(
+    transaction_id: int,
+    request_id: int,
+    decision: HistoricalCorrectionDecision,
+    current_user: User = Depends(get_current_user_from_token),
+    db: Session = Depends(get_db),
+):
+    require_user_permission(current_user, "View Operation Transaction", db)
+    require_user_permission(current_user, HIST_REVIEW, db)
+    remarks = clean_optional_text(decision.remarks)
+    if not remarks:
+        raise HTTPException(status_code=422, detail="Review remarks are required")
+
+    transaction = db.query(OperationTransaction).filter_by(id=transaction_id).with_for_update().first()
+    if not transaction:
+        raise HTTPException(status_code=404, detail="Operation transaction not found")
+    if not user_has_location_access(current_user, db, transaction.origin_location_code):
+        raise HTTPException(status_code=403, detail="Origin location is outside your scope")
+    row = (
+        db.query(ApprovedTransactionCorrectionRequest)
+        .filter_by(id=request_id, transaction_id=transaction_id)
+        .with_for_update().first()
+    )
+    if not row or row.status != HIST_PENDING:
+        raise HTTPException(status_code=409, detail="No pending historical request for this ticket")
+    if not row.requested_by_user_id or row.requested_by_user_id == current_user.id:
+        raise HTTPException(status_code=403, detail="A different reviewer must decide this request")
+
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    if decision.approve and (
+        transaction.status != APPROVED_TRANSACTION_STATUS
+        or transaction.updated_at > row.requested_at
+        or correction_deadline(db, transaction).replace(tzinfo=None) >= row.requested_at
+        or transaction_has_pending_correction_request(db, transaction.id)
+    ):
+        raise HTTPException(status_code=409, detail="Ticket changed or on hold. Reject and request a fresh review.")
+
+    # Approval records authorization only. No revoke task, edit or ledger mutation.
+    row.status = HIST_APPROVED if decision.approve else HIST_REJECTED
+    row.admin_action = "Approved for accounting checks" if decision.approve else "Rejected"
+    row.admin_user_id = current_user.id
+    row.admin_remarks = remarks
+    row.admin_action_at = row.updated_at = now
+    create_audit_log(
+        db=db, current_user=current_user, module_name="Operation Transaction Correction",
+        action="Approve Historical Ticket Correction" if decision.approve else "Reject Historical Ticket Correction",
+        entity_type="ApprovedTransactionCorrectionRequest", entity_id=row.id,
+        entity_label=row.request_number, ticket_number=row.ticket_number, operation_number=row.operation_number,
+        old_status=HIST_PENDING, new_status=row.status, remarks=remarks,
+        request_path=f"/operation-transactions/{transaction_id}/historical-corrections/{request_id}/decision",
+        details={"transaction_id": transaction_id, "reviewer_id": current_user.id,
+                 "requester_id": row.requested_by_user_id, "applied": False},
+    )
+    db.commit()
+    db.refresh(row)
+    return build_correction_request_response(row)

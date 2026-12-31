@@ -29,6 +29,9 @@ const convertOperationTransactionFromApi = (item) => {
 
 const convertOperationTransactionDetailFromApi = (item) => {
   return {
+    correctionDeadline: item.correction_deadline,
+    correctionWindowExpired: item.correction_window_expired,
+    correctionOriginInScope: item.correction_origin_in_scope,
     id: item.id,
     ticketNumber:
       item.ticket_number ||
@@ -161,6 +164,7 @@ export const createOperationTransactionCorrectionRequest = async (
   payload
 ) => {
   return apiPost(`/operation-transactions/${transactionId}/correction-requests`, {
+    historical: Boolean(payload.historical),
     request_type: payload.requestType,
     suggested_action: payload.suggestedAction,
     reason: payload.reason,
@@ -206,3 +210,12 @@ export const exportOperationTransactionsCsv = async (filters = {}) => {
   const { apiDownload } = await import('./apiClient')
   await apiDownload(path, `operation-transaction-register-${new Date().toISOString().slice(0, 10)}.csv`)
 }
+
+export const getHistoricalReviewQueue = (page, signal) =>
+  apiGet(`/operation-transactions/historical-corrections/pending?page=${page}`, { signal })
+
+export const decideHistoricalCorrection = (transactionId, requestId, approve, remarks) =>
+  apiPost(`/operation-transactions/${transactionId}/historical-corrections/${requestId}/decision`, {
+    approve,
+    remarks,
+  })

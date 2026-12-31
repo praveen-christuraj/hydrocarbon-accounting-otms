@@ -80,8 +80,10 @@ def test_catalog_is_module_wise_with_crud_actions():
         "Export Operations",
         "Book Data",
         "Reporting",
+        "Analytics",
         "Administration",
     ]
+    assert {"Request Historical Ticket Correction", "Review Historical Ticket Correction"} <= set(CATALOG_NAMES)
     assert len(CATALOG_NAMES) == len(STANDARD_PERMISSIONS), "permission names must be unique"
     for row in STANDARD_PERMISSIONS:
         assert row["action"] in ACTION_ORDER

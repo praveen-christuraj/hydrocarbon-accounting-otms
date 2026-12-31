@@ -252,20 +252,24 @@ def get_latest_transaction_approval_time(db: Session, transaction_id: int):
     return latest_history.changed_at if latest_history else None
 
 
-def ensure_approved_correction_window_open(db: Session, transaction: OperationTransaction):
-    approved_at = get_latest_transaction_approval_time(db, transaction.id)
+def correction_deadline(db: Session, transaction: OperationTransaction):
+    approved_at = (
+        get_latest_transaction_approval_time(db, transaction.id)
+        or transaction.updated_at or transaction.created_at
+    )
     if not approved_at:
-        approved_at = transaction.updated_at or transaction.created_at
+        raise HTTPException(status_code=409, detail="Approval time unavailable")
+    if approved_at.tzinfo is None:
+        approved_at = approved_at.replace(tzinfo=timezone.utc)
+    return approved_at.astimezone(timezone.utc) + timedelta(hours=APPROVED_CORRECTION_WINDOW_HOURS)
 
-    if approved_at:
-        database_now = datetime.now(timezone.utc).replace(tzinfo=None)
-        if getattr(approved_at, "tzinfo", None) is not None:
-            approved_at = approved_at.astimezone(timezone.utc).replace(tzinfo=None)
-        if database_now > approved_at + timedelta(hours=APPROVED_CORRECTION_WINDOW_HOURS):
-            raise HTTPException(
-                status_code=400,
-                detail="Approved transaction correction window expired after 24 hours",
-            )
+
+def ensure_approved_correction_window_open(db: Session, transaction: OperationTransaction):
+    if datetime.now(timezone.utc) > correction_deadline(db, transaction):
+        raise HTTPException(
+            status_code=400,
+            detail="Approved transaction correction window expired after 24 hours",
+        )
 
 
 def require_approved_transaction_for_tracking(

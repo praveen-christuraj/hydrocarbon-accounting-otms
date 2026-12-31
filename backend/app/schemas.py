@@ -410,7 +410,13 @@ class OperationTaskEventResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class HistoricalCorrectionDecision(BaseModel):
+    approve: bool = Field(strict=True)
+    remarks: str
+
+
 class ApprovedTransactionCorrectionRequestCreate(BaseModel):
+    historical: bool = False
     request_type: str
     suggested_action: str
     reason: str

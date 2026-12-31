@@ -307,6 +307,8 @@ PERMISSION_CATALOG = [
                     _perm("Reject Operation Transaction", OTHER, "Can reject submitted operation tickets"),
                     _perm("Cancel Operation Transaction", OTHER, "Can cancel Draft or Rejected operation tickets"),
                     _perm("Request Approved Transaction Correction", OTHER, "Can request an admin revoke for approved tickets that need correction"),
+                    _perm("Request Historical Ticket Correction", OTHER, "Request review of approved tickets beyond 24 hours"),
+                    _perm("Review Historical Ticket Correction", OTHER, "Approve or reject another user's historical request without changing stock"),
                     _perm("Admin Revoke Approved Transaction", OTHER, "Can revoke approval and push approved tickets back to review"),
                 ],
             },

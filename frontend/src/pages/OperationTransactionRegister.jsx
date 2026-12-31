@@ -1,3 +1,4 @@
+import { HistoricalReviewQueue } from '../components/HistoricalCorrections'
 import useLatestRead from '../hooks/useLatestRead'
 import { Link } from 'react-router-dom'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -596,6 +597,7 @@ function OperationTransactionRegister({
         </div>
 
         <div className="register-title-actions">
+          {hasPermission('Review Historical Ticket Correction') && <HistoricalReviewQueue />}
           <span className="record-count">
             {totalRows} Transactions
           </span>

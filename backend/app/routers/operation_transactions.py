@@ -1,4 +1,4 @@
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, and_
@@ -35,6 +35,7 @@ from app.dependencies.permissions import (
     apply_transaction_party_scope_filter,
     ensure_transaction_in_user_party_scope,
     get_user_location_codes,
+    user_has_location_access,
     is_admin_user,
     normalize_location_code,
     require_user_permission,
@@ -61,6 +62,7 @@ from app.routers.operation_tasks import (
 from app.config import APPROVED_TRANSACTION_STATUS
 from app.utils.pagination import clamp_limit
 from app.services.transaction_helpers import (
+    correction_deadline,
     get_operation_type_by_code,
     get_transaction_value_text,
     resolve_barge_event_type_from_ticket,
@@ -1863,7 +1865,16 @@ def get_operation_transaction_detail(
         for value in values
     ]
 
+    deadline = (
+        correction_deadline(db, transaction)
+        if transaction.status == APPROVED_TRANSACTION_STATUS else None
+    )
     return {
+        "correction_deadline": deadline,
+        "correction_window_expired": bool(deadline and datetime.now(timezone.utc) > deadline),
+        "correction_origin_in_scope": bool(
+            deadline and user_has_location_access(current_user, db, transaction.origin_location_code)
+        ),
         "id": transaction.id,
         "operation_number": transaction.operation_number,
         "operation_ticket_number": get_transaction_ticket_number(transaction),

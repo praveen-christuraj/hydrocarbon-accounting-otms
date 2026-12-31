@@ -441,6 +441,11 @@ const paged = (items, url) => {
 const jsonResponse = (body, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
 
+const historicalReview = {
+  id: 42, transaction_id: 32, ticket_number: 'HIST-32', request_number: 'REVIEW-42',
+  status: 'Historical Pending', requested_by_user_id: 2, requested_by_display: 'Operator',
+  request_type: 'Quantity Correction', suggested_action: 'Reopen for Edit', reason: 'Gauge discrepancy',
+}
 const apiCalls = []
 const requestBodies = []
 const createdEntries = []
@@ -991,7 +996,30 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (path.startsWith('/operation-entries')) return jsonResponse([])
   if (path.startsWith('/operation-templates')) return jsonResponse(operationTemplatesFixture)
+  if (path.startsWith('/operation-transactions/historical-corrections/pending')) {
+    return jsonResponse({ rows: [historicalReview], has_more: false })
+  }
   if (path.startsWith('/operation-transactions')) {
+    if (path === '/operation-transactions/31' || path === '/operation-transactions/32') {
+      const id = Number(path.split('/').pop())
+      return jsonResponse({
+        ...operationTransactions[0], id, status: 'Approved', ticket_number: 'HIST-' + id,
+        correction_deadline: '2020-01-01T00:00:00Z', correction_window_expired: true,
+        correction_origin_in_scope: true,
+      })
+    }
+    if (path === '/operation-transactions/31/correction-requests' && method === 'POST') {
+      const body = JSON.parse(init.body)
+      if (!body.historical || !body.reason) return jsonResponse({ detail: 'Invalid request' }, 400)
+      return jsonResponse({ ...historicalReview, ...body, id: 41, transaction_id: 31,
+        request_number: 'REVIEW-41', requested_by_user_id: me.id })
+    }
+    if (path === '/operation-transactions/32/correction-requests') return jsonResponse([historicalReview])
+    if (path === '/operation-transactions/32/historical-corrections/42/decision' && method === 'POST') {
+      const body = JSON.parse(init.body)
+      return jsonResponse({ ...historicalReview, status: body.approve ? 'Historical Approved' : 'Historical Rejected',
+        admin_remarks: body.remarks, admin_user_id: me.id })
+    }
     if (path.startsWith('/operation-transactions/paged')) {
       // The register reads `rows` and `status_counts` (server-side paging).
       const params = new URL(path, 'http://x').searchParams
@@ -1901,6 +1929,44 @@ try {
       const searches = apiCalls.slice(beforeSearch).filter((call) => call.startsWith('GET /operation-transactions/paged'))
       check('rapid register typing only sends the final search',
         searches.length === 1 && searches[0].includes('search=TNK-2'), searches.join(' | '))
+    }
+
+    if (path === '/operation-transactions') {
+      const queue = qa('button').find((button) => text(button) === 'Historical reviews')
+      check('reviewer can open historical queue', Boolean(queue))
+      if (queue) {
+        click(queue)
+        await flush(150)
+        check('historical queue links to ticket', Boolean(q('.app-modal-body a[href="/operation-transactions/32"]')))
+        document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await flush()
+      }
+    }
+    if (path === '/operation-transactions/31') {
+      const request = qa('button').find((button) => text(button) === 'Request Historical Correction')
+      check('old ticket offers historical correction', Boolean(request))
+      if (request) {
+        click(request)
+        await flush()
+        setValue(q('textarea[placeholder^="Explain why"]'), 'Correct volume from survey')
+        await flush()
+        click(qa('button').find((button) => text(button) === 'Send for review'))
+        await flush(150)
+        check('historical request appears in history', text(q('.main-content')).includes('REVIEW-41'))
+        check('requester cannot review own request', !q('#historical-remarks'))
+      }
+    }
+    if (path === '/operation-transactions/32') {
+      const approve = qa('button').find((button) => text(button) === 'Approve for accounting checks')
+      check('historical review requires remarks', Boolean(approve?.disabled))
+      if (approve) {
+        setValue(q('#historical-remarks'), 'Verified')
+        await flush()
+        click(approve)
+        await flush(150)
+        check('historical approval leaves ticket locked', text(q('.main-content')).includes('Historical Approved')
+          && !q('#historical-remarks') && !text(q('.main-content')).includes('Request Historical Correction'))
+      }
     }
 
     if (path === '/operation-transactions/1') {
