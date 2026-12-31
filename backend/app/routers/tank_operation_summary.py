@@ -6,6 +6,7 @@ from sqlalchemy import and_, func
 import io
 import csv
 
+from app.services.table_views import read_view, sorted_page, summary_sort_key
 from app.database import get_db
 from app.models import (
     Location,
@@ -298,6 +299,7 @@ def get_filtered_tank_operation_summary_rows(
     page: int | None = None,
     page_size: int | None = None,
     unbounded: bool = False,
+    view: dict | None = None,
 ):
     """Summary rows + column list + pagination/window metadata.
 
@@ -419,7 +421,24 @@ def get_filtered_tank_operation_summary_rows(
         page_items = resolved_items
     else:
         start = (safe_page - 1) * safe_page_size
-        page_items = resolved_items[start : start + safe_page_size]
+        sort_by = (view or {}).get("sort_by")
+        if sort_by in all_columns:
+            lookup = summary_sort_key(sort_by, locations_by_code, assets_by_code)
+
+            def selected_value(item):
+                tx, payload, resolved, _, _ = item
+                if lookup:
+                    return lookup(tx, resolved)
+                extracted = extract_tank_gauging_columns(payload)
+                if sort_by == "input_gaugingDate":
+                    return extracted.get(sort_by) or resolved[0] or tx.operation_date
+                if sort_by == "input_gaugingTime":
+                    return extracted.get(sort_by) or (format_time_hhmm(resolved[1]) if resolved[1] else "")
+                return extracted.get(sort_by)
+
+            page_items = sorted_page(resolved_items, selected_value, view["descending"], start, safe_page_size)
+        else:
+            page_items = resolved_items[start : start + safe_page_size]
 
     results = [
         build_tank_operation_summary_row(
@@ -478,6 +497,7 @@ def get_tank_operation_summary(
         db,
     )
 
+    view = read_view(db, current_user, "tank-operation-summary")
     rows, columns, meta = get_filtered_tank_operation_summary_rows(
         db=db,
         location_code=location_code,
@@ -488,9 +508,11 @@ def get_tank_operation_summary(
         current_user=current_user,
         page=page,
         page_size=page_size,
+        view=view,
     )
 
     return {
+        "personal_view": view,
         "columns": columns,
         "rows": rows,
         **meta,

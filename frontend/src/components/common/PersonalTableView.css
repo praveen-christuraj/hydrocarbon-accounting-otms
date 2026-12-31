@@ -1,0 +1,13 @@
+.personal-view { display: grid; gap: 12px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.personal-view-sort { display: grid; grid-template-columns: minmax(0, 2fr) minmax(120px, 1fr); gap: 12px; }
+.personal-view-sort label { display: grid; gap: 5px; min-width: 0; }
+.personal-view-sort select { min-width: 0; width: 100%; }
+.personal-view-controls, .personal-view-row, .personal-view-row label { display: flex; align-items: center; gap: 8px; }
+.personal-view-controls { flex-wrap: wrap; }
+.personal-view-controls strong, .personal-view-row label { flex: 1; margin: 0; overflow-wrap: anywhere; }
+.personal-view-list { max-height: 42vh; overflow: auto; }
+.personal-view-row { padding: 7px 3px; border-top: 1px solid var(--border); }
+.personal-view-row input[type=checkbox] { flex: none; width: 16px; height: 16px; margin: 0; }
+.personal-view button { padding: 5px 10px; min-width: 32px; }
+.personal-view-table th[aria-sort="ascending"]::after { content: " ↑"; }
+.personal-view-table th[aria-sort="descending"]::after { content: " ↓"; }

@@ -43,6 +43,7 @@ export const getOutTurnSummary = async (filters = {}, signal) => {
   const data = await apiGet(path, { signal })
 
   return {
+    personalView: data.personal_view || {},
     rows: data.rows || [],
     columns: data.columns || [],
     availableColumns: data.available_columns || [],

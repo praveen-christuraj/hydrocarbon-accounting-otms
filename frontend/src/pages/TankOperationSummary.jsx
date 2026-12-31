@@ -1,3 +1,5 @@
+import PersonalTableView from '../components/common/PersonalTableView'
+import { resolveView, sortChanged, sortDirection } from '../utils/personalTableView'
 import useLatestRead from '../hooks/useLatestRead'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { getTankOperationSummary } from '../api/tankOperationSummaryApi'
@@ -32,7 +34,7 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
 
   const [filters, setFilters] = useState(emptyFilters)
   const [rows, setRows] = useState([])
-  const [columns, setColumns] = useState([])
+  const [allColumns, setColumns] = useState([])
   const [reportMeta, setReportMeta] = useState(null)
   const [loading, setLoading] = useState(false)
   const [currentPage, setCurrentPage] = useState(1)
@@ -115,7 +117,7 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
       if (signal.aborted) return
       setRows(reportData.rows || [])
       setColumns(reportData.columns)
-      setReportMeta(reportData)
+      setReportMeta({ ...reportData, appliedFilters: activeFilters })
       setCurrentPage(1)
     } catch (error) {
       if (signal.aborted) return
@@ -225,6 +227,9 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
     return value
   }
 
+  const definitions = useMemo(() => allColumns.map((key) => ({ key, label: key })), [allColumns])
+  const { visible } = resolveView(definitions, reportMeta?.personalView)
+  const columns = visible.map((item) => item.key)
   const rowsFilters = useDataFilters(rows, useAutoColumns(rows), { module: 'Tank Operation Summary' })
   const visibleRows = paginateRows(rowsFilters.filteredRows, currentPage, pageSize)
 
@@ -258,7 +263,7 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
     }
 
     const headers = columns
-    const dataRows = rows.map((row) => columns.map((col) => row[col] || ''))
+    const dataRows = rowsFilters.filteredRows.map((row) => columns.map((col) => row[col] ?? ''))
 
     downloadCsv('tank-operation-summary.csv', headers, dataRows)
   }
@@ -483,17 +488,30 @@ function TankOperationSummary({ locations, assets, loggedInUser }) {
 
       <DataTableToolbar
         filters={rowsFilters}
-        columns={rowsFilters.columns}
+        columns={visible}
+        extraActions={
+          <PersonalTableView module="tank-operation-summary" columns={definitions}
+            disabled={loading} view={reportMeta?.personalView}
+            onSaved={(saved) => {
+              const prior = reportMeta?.personalView || {}
+              setCurrentPage(1)
+              if (sortChanged(prior, saved)) {
+                loadReport(reportMeta.appliedFilters)
+              } else {
+                setReportMeta((current) => ({ ...current, personalView: saved }))
+              }
+            }} />
+        }
         exportFileName="tank-operation-summary"
         exportTitle="Tank Operation Summary"
       />
 
       <div className="tank-operation-summary-table-wrap">
-        <table>
+        <table className="personal-view-table">
           <thead>
             <tr>
-              {columns.map((col, index) => (
-                <th key={index}>{col}</th>
+              {columns.map((col) => (
+                <th key={col} aria-sort={sortDirection(reportMeta?.personalView, col)}>{col}</th>
               ))}
             </tr>
           </thead>

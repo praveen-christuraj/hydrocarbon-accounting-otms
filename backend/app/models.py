@@ -2833,3 +2833,11 @@ class HistoricalRevision(Base):
     decided_by = Column(Integer, ForeignKey("users.id"))
     decided_at = Column(DateTime)
     decision_remarks = Column(Text)
+
+
+class PersonalTableView(Base):
+    __tablename__ = "personal_table_views"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    module = Column(String(60), primary_key=True)
+    settings = Column(JSONB, nullable=False)

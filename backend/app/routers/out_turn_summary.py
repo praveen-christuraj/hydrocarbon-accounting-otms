@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.services.table_views import read_view, sorted_page, summary_sort_key
 from app.database import get_db
 from app.models import (
     Asset,
@@ -753,6 +754,7 @@ def _build_out_turn_summary_result(
     current_user: User | None = None,
     offset: int = 0,
     limit: int | None = None,
+    view: dict | None = None,
 ):
     """Build full chronological chains per tank from payload gauging date/time,
     then slice rows strictly by resolved ``accounting_date``.
@@ -837,63 +839,75 @@ def _build_out_turn_summary_result(
         tank_ops_by_code.setdefault(c, op)
     tank_ops_by_id = {op.id: op for op in all_tank_ops}
 
-    rows = []
+    sort_by = (view or {}).get("sort_by")
     total_rows = 0
     product_key = (clean_optional_text(product_name) or "").casefold()
 
-    for group_key in sorted(grouped.keys()):
-        group_transactions = sorted(grouped[group_key], key=_tx_sort_key)
-        previous = {"nsv": 0.0, "gsv": 0.0, "lt": 0.0, "mt": 0.0}
-        previous_payload = None
-        sequence = 0
+    def matching_snapshots():
+        nonlocal total_rows
+        for group_key in sorted(grouped.keys()):
+            group_transactions = sorted(grouped[group_key], key=_tx_sort_key)
+            previous_payload = None
+            sequence = 0
 
-        for tx in group_transactions:
-            payload = payload_map.get(tx.id)
-            if not payload:
-                continue
+            for tx in group_transactions:
+                payload = payload_map.get(tx.id)
+                if not payload:
+                    continue
 
-            resolved = resolved_by_tx[tx.id]
-            eff_acc = resolved[3] or resolved[0] or tx.operation_date
-            in_window = (
-                (window_from is None or (eff_acc or date.min) >= window_from)
-                and (explicit_date_to is None or (eff_acc or date.max) <= explicit_date_to)
-            )
-
-            # Count matching snapshots, but retain the preceding stock even
-            # across product changes, date boundaries and page boundaries.
-            matches = in_window and (
-                not product_key or str(tx.product_name or "").casefold() == product_key
-            )
-            if matches:
-                total_rows += 1
-            if matches and total_rows > offset and (limit is None or len(rows) < limit):
-                if previous_payload is not None:
-                    previous = _extract_stock_volumes(_extract_payload_columns(previous_payload))
-                extracted = _extract_payload_columns(payload)
-                current = _extract_stock_volumes(extracted)
-                row = _build_row(
-                    db,
-                    tx,
-                    payload,
-                    sequence=sequence,
-                    previous=previous,
-                    extracted=extracted,
-                    current=current,
-                    location=locations_by_code.get(_key(tx.origin_location_code)),
-                    asset=assets_by_code.get(_key(tx.primary_asset_code)),
-                    resolved=resolved,
-                    tank_ops_by_code=tank_ops_by_code,
-                    tank_ops_by_id=tank_ops_by_id,
+                resolved = resolved_by_tx[tx.id]
+                eff_acc = resolved[3] or resolved[0] or tx.operation_date
+                in_window = (
+                    (window_from is None or (eff_acc or date.min) >= window_from)
+                    and (explicit_date_to is None or (eff_acc or date.max) <= explicit_date_to)
                 )
-                rows.append(row)
 
-                previous = current
-                previous_payload = None
-            else:
-                # Stock is a snapshot, so only the most recent skipped payload
-                # can supply the opening balance for the next displayed row.
+                # Count matching snapshots, but retain the preceding stock even
+                # across product changes, date boundaries and page boundaries.
+                matches = in_window and (
+                    not product_key or str(tx.product_name or "").casefold() == product_key
+                )
+                if matches:
+                    total_rows += 1
+                    in_page = offset < total_rows and (limit is None or total_rows <= offset + limit)
+                    if sort_by or in_page:
+                        yield tx, payload, previous_payload, sequence
                 previous_payload = payload
-            sequence += 1
+                sequence += 1
+
+    def expand(snapshots):
+        # Each snapshot carries its chronological predecessor even after sorting.
+        last_payload = None
+        last_stock = {}
+        for tx, payload, prior, sequence in snapshots:
+            previous = last_stock if prior is last_payload else (
+                _extract_stock_volumes(_extract_payload_columns(prior)) if prior else {}
+            )
+            extracted = _extract_payload_columns(payload)
+            current = _extract_stock_volumes(extracted)
+            yield _build_row(
+                db, tx, payload, sequence=sequence, previous=previous,
+                extracted=extracted, current=current,
+                location=locations_by_code.get(_key(tx.origin_location_code)),
+                asset=assets_by_code.get(_key(tx.primary_asset_code)),
+                resolved=resolved_by_tx[tx.id],
+                tank_ops_by_code=tank_ops_by_code, tank_ops_by_id=tank_ops_by_id,
+            )
+            last_payload, last_stock = payload, current
+
+    snapshots = matching_snapshots()
+    if sort_by and limit is not None:
+        lookup = summary_sort_key(sort_by, locations_by_code, assets_by_code)
+        if lookup:
+            page = sorted_page(snapshots, lambda item: lookup(item[0], resolved_by_tx[item[0].id]),
+                               view["descending"], offset, limit)
+            rows = list(expand(page))
+        else:
+            # Calculated movements need both snapshots before they can be ranked.
+            rows = sorted_page(expand(snapshots), lambda row: row.get(sort_by),
+                               view["descending"], offset, limit)
+    else:
+        rows = list(expand(snapshots))
 
     effective_from_iso = window_from.isoformat() if window_from is not None else None
     return rows, effective_from_iso, default_window_applied, total_rows
@@ -1054,6 +1068,7 @@ def get_out_turn_summary(
     safe_page_size = clamp_limit(
         page_size, DEFAULT_REPORT_PAGE_SIZE, MAX_REPORT_PAGE_SIZE
     )
+    view = read_view(db, current_user, "out-turn-summary")
     rows, effective_date_from, default_window_applied, total_rows = _build_out_turn_summary_result(
         db,
         location_code=location_code,
@@ -1064,6 +1079,7 @@ def get_out_turn_summary(
         current_user=current_user,
         offset=(safe_page - 1) * safe_page_size,
         limit=safe_page_size,
+        view=view,
     )
 
     column_response = build_available_columns_response(
@@ -1073,6 +1089,7 @@ def get_out_turn_summary(
     )
 
     return {
+        "personal_view": view,
         "columns": column_response["columns"],
         "available_columns": column_response["available_columns"],
         "rows": rows,

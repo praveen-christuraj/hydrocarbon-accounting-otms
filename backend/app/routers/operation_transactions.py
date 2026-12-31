@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session, aliased
 import csv
 import io
 
+from app.services.table_views import read_view
 from app.database import get_db
 from app.models import (
     Asset,
@@ -1204,8 +1205,30 @@ def get_operation_transactions_paged(
 
     offset = (page - 1) * page_size
 
+    view = read_view(db, current_user, "operation-transactions")
+    sort_by = view.get("sort_by")
+    tx = OperationTransaction
+    # Explicit SQL expressions only. Keep field counting page-local by default.
+    expressions = {
+        "ticket_number": func.coalesce(func.nullif(tx.operation_ticket_number, ""), tx.operation_number),
+        "convoy_number": tx.convoy_number,
+        "operation_date": tx.operation_date,
+        "operation_type_name": func.coalesce(OT.operation_type_name, tx.operation_type_code),
+        "location_name": func.coalesce(LOC.location_name, tx.origin_location_code),
+        "primary_asset_name": func.coalesce(AST.asset_name, tx.primary_asset_code),
+        "status": tx.status,
+        "created_at": tx.created_at,
+    }
+    if sort_by == "field_count":
+        expressions["field_count"] = db.query(func.count(OperationTransactionValue.id)).filter(
+            OperationTransactionValue.transaction_id == tx.id
+        ).correlate(tx).scalar_subquery()
+    if sort_by in expressions:
+        expression = expressions[sort_by]
+        ordering = expression.desc() if view["descending"] else expression.asc()
+        base_query = base_query.order_by(ordering.nullslast())
     rows_raw = (
-        base_query.order_by(OperationTransaction.id.desc())
+        base_query.order_by(tx.id.desc())
         .offset(offset)
         .limit(page_size + 1)
         .all()
@@ -1262,6 +1285,7 @@ def get_operation_transactions_paged(
         "page": page,
         "page_size": page_size,
         "has_more": has_more,
+        "personal_view": view,
         "status_counts": status_counts,
     }
 

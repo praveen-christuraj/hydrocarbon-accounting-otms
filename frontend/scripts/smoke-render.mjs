@@ -448,12 +448,30 @@ const historicalReview = {
 }
 const apiCalls = []
 const requestBodies = []
+const personalViews = new Map()
 const createdEntries = []
 globalThis.fetch = async (input, init = {}) => {
   const url = typeof input === 'string' ? input : input.url
   const method = (init.method || 'GET').toUpperCase()
   const path = url.replace(/^https?:\/\/[^/]+/, '')
   apiCalls.push(`${method} ${path}`)
+  if (path.startsWith('/me/table-views/') && method === 'PUT') {
+    const settings = JSON.parse(init.body)
+    personalViews.set(path.split('/').pop(), settings)
+    return jsonResponse(settings)
+  }
+  if (path === '/tank-operation-summary' || path === '/out-turn-summary') {
+    const module = path.slice(1)
+    const keys = ['ticket_number', 'operation_date', 'previous_nsv']
+    const view = personalViews.get(module) || {}
+    const rows = [
+      { ticket_number: 'T-1', operation_date: '2026-03-01', previous_nsv: 0 },
+      { ticket_number: 'T-2', operation_date: '2026-03-02', previous_nsv: 125 },
+    ]
+    return jsonResponse({ personal_view: view, rows: view.descending ? rows.reverse() : rows,
+      columns: module === 'out-turn-summary' ? keys.map((key) => ({ key, label: key, enabled: true })) : keys,
+      total_rows: 2 })
+  }
   if (path.startsWith('/book-stock/') && (method === 'POST' || method === 'PUT') && init.body) requestBodies.push({ method, path, body: JSON.parse(init.body) })
   if (path.startsWith('/auth/me')) return jsonResponse(me)
   if (path.startsWith('/auth/logout')) return jsonResponse({ ok: true })
@@ -1094,6 +1112,7 @@ globalThis.fetch = async (input, init = {}) => {
       }, {})
       return jsonResponse({
         rows: visible,
+        personal_view: personalViews.get('operation-transactions') || {},
         total_rows: visible.length,
         page: 1,
         page_size: 20,
@@ -1886,6 +1905,42 @@ try {
     if (path === '/tank-operation-summary') {
       const reads = pageCalls.filter((call) => call.startsWith('GET /tank-operation-summary'))
       check('tank summary gets rows and columns in one request', reads.length === 1 && !reads[0].includes('/columns'), reads.join(' | '))
+    }
+    if (['/tank-operation-summary', '/out-turn-summary', '/operation-transactions'].includes(path)) {
+      const viewButton = (name) => qa('button').find((button) => text(button) === name)
+      const register = path === '/operation-transactions'
+      const first = register ? 'Date' : 'previous_nsv'
+      const hide = register ? 'Convoy Number' : 'operation_date'
+      check('personal view available on ' + path, Boolean(viewButton('My view')))
+      if (viewButton('My view')) {
+        click(viewButton('My view'))
+        await flush(100)
+        click(viewButton('Clear all'))
+        await flush(80)
+        check('cannot save a blank view', viewButton('Save view')?.disabled)
+        click(viewButton('Show all'))
+        await flush(80)
+        click(qa('.personal-view-row label').find((label) => text(label) === hide)?.querySelector('input'))
+        await flush(80)
+        click(q(`button[aria-label="Move ${first} to first"]`))
+        await flush(80)
+        const [sort, direction] = qa('.personal-view-sort select')
+        setValue(sort, register ? 'operation_date' : first)
+        await flush(80)
+        setValue(direction, 'desc')
+        await flush(80)
+        click(viewButton('Save view'))
+        await flush(250)
+        const headers = () => qa('.main-content table thead th').map(text).filter(Boolean)
+        check('personal columns applied on ' + path, headers()[0] === first && !headers().includes(hide), headers().join(', '))
+        check('sort saved on ' + path, personalViews.get(path.slice(1))?.descending)
+        if (!register) check('summary order refreshed', text(q('.main-content tbody tr')).includes('T-2'))
+        click(viewButton('My view'))
+        await flush(100)
+        click(viewButton('Reset to default'))
+        await flush(250)
+        check('reset restores default columns', headers().includes(hide) && headers()[0] !== first)
+      }
     }
     if (path === '/operation-transactions') {
       // Bulk selection + bulk workflow actions: checkboxes per ticket, an

@@ -1,3 +1,5 @@
+import PersonalTableView from '../components/common/PersonalTableView'
+import { resolveView, sortChanged, sortDirection } from '../utils/personalTableView'
 import { HistoricalReviewQueue } from '../components/HistoricalCorrections'
 import useLatestRead from '../hooks/useLatestRead'
 import { Link } from 'react-router-dom'
@@ -96,15 +98,16 @@ const SELECT_ALL_PAGE_SIZE = 200
 
 const SELECTION_ELIGIBLE_STATUSES = new Set(['Draft', 'Submitted', 'Rejected'])
 
-const EXPORT_COLUMNS = [
-  { key: 'ticket_number', label: 'Ticket Number' },
-  { key: 'convoy_number', label: 'Convoy Number' },
-  { key: 'operation_date', label: 'Date' },
-  { key: 'operation_type_name', label: 'Operation Type' },
-  { key: 'location_code', label: 'Location' },
-  { key: 'primary_asset_code', label: 'Primary Asset' },
-  { key: 'status', label: 'Status' },
-  { key: 'created_at', label: 'Created At' },
+const registerColumns = [
+  { key: 'ticket_number', label: 'Ticket Number', render: (r) => <strong>{r.ticket_number || r.operation_number || 'Ticket number not found'}</strong> },
+  { key: 'convoy_number', label: 'Convoy Number', render: (r) => r.convoy_number || '-' },
+  { key: 'operation_date', label: 'Date', render: (r) => r.operation_date || '-' },
+  { key: 'operation_type_name', label: 'Operation Type', render: (r) => r.operation_type_name || r.operation_type_code || '-' },
+  { key: 'location_name', label: 'Location', render: (r) => r.location_name ? `${r.location_name} (${r.location_code || r.origin_location_code || ''})` : (r.location_code || r.origin_location_code || '-') },
+  { key: 'primary_asset_name', label: 'Primary Asset', render: (r) => r.primary_asset_name ? `${r.primary_asset_name} (${r.primary_asset_code || ''})` : (r.primary_asset_code || '-') },
+  { key: 'field_count', label: 'Field Count', render: (r) => <span className="permission-badge">{Number(r.field_count || 0)} Fields</span> },
+  { key: 'status', label: 'Status', render: (r) => <span className={`status-badge ${String(r.status || '').toLowerCase()}`}> {r.status || '-'} </span> },
+  { key: 'created_at', label: 'Created At', render: (r) => r.created_at || '-' },
 ]
 
 function OperationTransactionRegister({
@@ -121,6 +124,8 @@ function OperationTransactionRegister({
   const [statusCounts, setStatusCounts] = useState([])
   const [totalRows, setTotalRows] = useState(0)
 
+  const [personalView, setPersonalView] = useState({})
+  const { visible } = resolveView(registerColumns, personalView)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
   const [hasMore, setHasMore] = useState(false)
@@ -224,6 +229,7 @@ function OperationTransactionRegister({
       }, signal)
       if (signal.aborted) return
 
+      setPersonalView(data?.personal_view || {})
       setRows(Array.isArray(data?.rows) ? data.rows : [])
       setTotalRows(Number(data?.total_rows || 0))
       setHasMore(Boolean(data?.has_more))
@@ -602,12 +608,19 @@ function OperationTransactionRegister({
             {totalRows} Transactions
           </span>
 
+          <PersonalTableView module="operation-transactions" columns={registerColumns}
+            disabled={loading || bulkRunning || selectingAll} view={personalView}
+            onSaved={(saved) => {
+              if (page !== 1) setPage(1)
+              else if (sortChanged(personalView, saved)) loadPaged()
+              else setPersonalView(saved)
+            }} />
           <button type="button" onClick={handlePrintRegister}>
             Print Register
           </button>
 
           <button type="button" onClick={handleBackendExportCsv} disabled={loading}>
-            Export CSV
+            Export full CSV
           </button>
         </div>
       </div>
@@ -809,7 +822,7 @@ function OperationTransactionRegister({
               <>
                 <ExportMenu
                   rows={selectedList}
-                  columns={EXPORT_COLUMNS}
+                  columns={visible}
                   fileName="operation-transactions-selected"
                   title="Operation Transaction Register – selected tickets"
                   module="Operation Transaction Register"
@@ -855,7 +868,7 @@ function OperationTransactionRegister({
         </div>
       </div>
 
-      <table>
+      <table className="personal-view-table">
         <thead>
           <tr>
             {canBulkAct && (
@@ -870,15 +883,7 @@ function OperationTransactionRegister({
                 />
               </th>
             )}
-            <th>Ticket Number</th>
-            <th>Convoy Number</th>
-            <th>Date</th>
-            <th>Operation Type</th>
-            <th>Location</th>
-            <th>Primary Asset</th>
-            <th>Field Count</th>
-            <th>Status</th>
-            <th>Created At</th>
+            {visible.map(({ key, label }) => <th key={key} aria-sort={sortDirection(personalView, key)}>{label}</th>)}
             <th>Actions</th>
           </tr>
         </thead>
@@ -886,13 +891,13 @@ function OperationTransactionRegister({
         <tbody>
           {loading ? (
             <tr>
-              <td colSpan={canBulkAct ? 11 : 10} className="empty-table">
+              <td colSpan={visible.length + (canBulkAct ? 2 : 1)} className="empty-table">
                 Loading operation transactions...
               </td>
             </tr>
           ) : rows.length === 0 ? (
             <tr>
-              <td colSpan={canBulkAct ? 11 : 10} className="empty-table">
+              <td colSpan={visible.length + (canBulkAct ? 2 : 1)} className="empty-table">
                 No operation transactions found.
               </td>
             </tr>
@@ -920,27 +925,7 @@ function OperationTransactionRegister({
                       />
                     </td>
                   )}
-                  <td>
-                    <strong>{r.ticket_number || r.operation_number || 'Ticket number not found'}</strong>
-                  </td>
-                  <td>{r.convoy_number || '-'}</td>
-                  <td>{r.operation_date || '-'}</td>
-                  <td>{r.operation_type_name || r.operation_type_code || '-'}</td>
-                  <td>
-                    {r.location_name ? `${r.location_name} (${r.location_code || r.origin_location_code || ''})` : (r.location_code || r.origin_location_code || '-')}
-                  </td>
-                  <td>
-                    {r.primary_asset_name ? `${r.primary_asset_name} (${r.primary_asset_code || ''})` : (r.primary_asset_code || '-')}
-                  </td>
-                  <td>
-                    <span className="permission-badge">{Number(r.field_count || 0)} Fields</span>
-                  </td>
-                  <td>
-                    <span className={`status-badge ${String(r.status || '').toLowerCase()}`}>
-                      {r.status || '-'}
-                    </span>
-                  </td>
-                  <td>{r.created_at || '-'}</td>
+                  {visible.map(({ key, render }) => <td key={key}>{render(r)}</td>)}
                   <td>
                     <Link to={`/operation-transactions/${r.id}`}>
                       <button type="button">View</button>
@@ -954,7 +939,7 @@ function OperationTransactionRegister({
       </table>
 
       <div className="info-box no-print">
-        This register uses server-side paging and status counts. Export CSV downloads directly from the backend using the selected filters.
+        This register uses server-side paging and status counts. Full CSV uses the standard column set and the selected filters.
       </div>
 
       {/* ------------------------------------------------------- bulk dialog */}

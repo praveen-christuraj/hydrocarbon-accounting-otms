@@ -290,7 +290,7 @@ from app.routers import (
     operation_tasks, operation_templates, operation_transactions, operation_types,
     permissions, prime_mover_tanker_links, products, reconciliations, report_builder, reports, role_locations, role_permissions, roles,
     shuttle_fso_voyages, stock_anomalies, system_notifications, table11_factors, tank_operations,
-    tank_operation_summary, tank_stock_ledger, tanker_tracking, tracking_module_configs, user_locations, user_roles, users, vessel_operations,
+    table_views, tank_operation_summary, tank_stock_ledger, tanker_tracking, tracking_module_configs, user_locations, user_roles, users, vessel_operations,
     vessel_stock_ledger, workflow_policies,
     out_turn_summary,
 )
@@ -343,6 +343,7 @@ app.include_router(system_notifications.router)
 app.include_router(table11_factors.router)
 app.include_router(tank_operations.router)
 app.include_router(tank_operation_summary.router)
+app.include_router(table_views.router)
 app.include_router(tank_stock_ledger.router)
 app.include_router(tanker_tracking.router)
 app.include_router(tracking_module_configs.router)

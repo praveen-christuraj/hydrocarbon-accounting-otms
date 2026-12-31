@@ -82,6 +82,7 @@ export const getTankOperationSummary = async (filters = {}, signal) => {
   const data = await apiGet(path, { signal })
 
   return {
+    personalView: data.personal_view || {},
     rows: (data.rows || []).map(convertTankOperationSummaryRowFromApi),
     columns: data.columns || [],
     totalRows: data.total_rows || 0,

@@ -1,3 +1,5 @@
+import PersonalTableView from '../components/common/PersonalTableView'
+import { resolveView, sortChanged, sortDirection } from '../utils/personalTableView'
 import useLatestRead from '../hooks/useLatestRead'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
@@ -126,9 +128,9 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
     scopedLocationCodeSet,
   ])
 
-  const enabledColumns = useMemo(() => {
-    return (configuredColumns || []).filter((col) => col.enabled)
-  }, [configuredColumns])
+  const definitions = configuredColumns
+  const { visible } = resolveView(definitions, reportMeta?.personalView)
+  const enabledColumns = visible
 
   const columnsByGroup = useMemo(() => {
     const grouped = {}
@@ -166,7 +168,7 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
       setRows(reportData.rows || [])
       setConfiguredColumns(reportData.columns || [])
       setAvailableColumns(reportData.availableColumns || [])
-      setReportMeta(reportData)
+      setReportMeta({ ...reportData, appliedFilters: activeFilters })
       setCurrentPage(1)
     } catch (error) {
       if (signal.aborted) return
@@ -400,7 +402,7 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
     }
 
     const headers = enabledColumns.map((col) => col.label)
-    const dataRows = rows.map((row) =>
+    const dataRows = rowsFilters.filteredRows.map((row) =>
       enabledColumns.map((col) => row[col.key])
     )
 
@@ -505,7 +507,7 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
           </span>
           {canManageColumns && (
             <button type="button" onClick={openConfigModal} disabled={loading}>
-              Configure Columns
+              Shared defaults
             </button>
           )}
         </div>
@@ -632,7 +634,7 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
       <div className="section-title">
         <h3>Out-Turn Summary</h3>
         <p>
-          Rows are ordered chronologically. Previous stock is the prior ticket of
+          Previous stock is calculated from the prior chronological ticket of
           the same location/tank; net receipt and net dispatch are derived
           from the difference between consecutive stock snapshots. Product and
           date filters select displayed rows without changing the prior snapshot.
@@ -641,17 +643,30 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
 
       <DataTableToolbar
         filters={rowsFilters}
-        columns={rowsFilters.columns}
+        columns={visible}
+        extraActions={
+          <PersonalTableView module="out-turn-summary" columns={definitions}
+            disabled={loading} view={reportMeta?.personalView}
+            onSaved={(saved) => {
+              const prior = reportMeta?.personalView || {}
+              setCurrentPage(1)
+              if (sortChanged(prior, saved)) {
+                loadReport(reportMeta.appliedFilters)
+              } else {
+                setReportMeta((current) => ({ ...current, personalView: saved }))
+              }
+            }} />
+        }
         exportFileName="out-turn-summary"
         exportTitle="Out-Turn Summary"
       />
 
       <div className="out-turn-summary-table-wrap">
-        <table>
+        <table className="personal-view-table">
           <thead>
             <tr>
               {enabledColumns.map((col) => (
-                <th key={col.key}>{col.label}</th>
+                <th key={col.key} aria-sort={sortDirection(reportMeta?.personalView, col.key)}>{col.label}</th>
               ))}
             </tr>
           </thead>
@@ -683,8 +698,7 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
       />
 
       <div className="info-box">
-        Out-Turn Summary shows approved Tank Gauging tickets in chronological
-        order. Receipt and dispatch quantities are calculated by comparing the
+        Changing display order preserves the stock calculations. Receipt and dispatch quantities are calculated by comparing the
         current stock snapshot with the previous chronological stock snapshot for
         the same location/tank.
       </div>
@@ -699,8 +713,8 @@ function OutTurnSummary({ locations, assets, loggedInUser }) {
 
       <Modal
         open={showConfigModal}
-        title="Configure Out-Turn Summary Columns"
-        description="These columns are applied to the Out-Turn Summary report for all users. Toggle visibility and reorder columns within each group."
+        title="Shared Out-Turn Summary defaults"
+        description="Changes here affect the defaults for all users. Choose My view for personal changes. Toggle visibility and reorder columns within each group."
         size="lg"
         onClose={closeConfigModal}
         footer={

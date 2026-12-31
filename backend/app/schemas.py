@@ -1764,6 +1764,7 @@ class OperationTransactionStatusCountResponse(BaseModel):
 
 
 class OperationTransactionRegisterPagedResponse(BaseModel):
+    personal_view: dict = Field(default_factory=dict)
     rows: list[OperationTransactionRegisterRowResponse] = []
     total_rows: int = 0
 
